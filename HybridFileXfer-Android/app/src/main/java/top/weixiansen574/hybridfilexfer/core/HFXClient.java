@@ -72,6 +72,7 @@ public abstract class HFXClient extends HFXService {
             bindAddresses[i] = bindAddress;
         }
         connections = new ArrayList<>(ipCount);
+        List<String> failedChannelNames = new ArrayList<>();
         for (int i = 0; i < ipCount; i++) {
             SocketChannel socketChannel;
             String name = names[i];
@@ -86,6 +87,7 @@ public abstract class HFXClient extends HFXService {
                 socket.close();
                 return false;
             }*/
+            boolean connected = false;
             try {
                 if (bindAddress == null) {
                     socketChannel = SocketChannel.open(new InetSocketAddress(inetAddress, serverPort));
@@ -95,16 +97,28 @@ public abstract class HFXClient extends HFXService {
                     socketChannel.connect(new InetSocketAddress(inetAddress, serverPort));
                 }
                 connections.add(new TransferConnection(name, new DataByteChannel(socketChannel)));
+                connected = true;
             } catch (IOException e) {
-                callback.onConnectTransferChannelFailed(name,inetAddress, e);
-                ctChannel.writeBoolean(false);
-                ctChannel.writeUTF(name);
-                ctChannel.close();
-                return false;
+                callback.onConnectTransferChannelFailed(name, inetAddress, e);
             }
-            ctChannel.writeBoolean(true);
+            // 无论成功失败，都向服务端报告该通道的连接结果，保证协议同步。
+            // 失败时服务端不会写回确认，只有成功时才写回 true。
+            ctChannel.writeBoolean(connected);
             ctChannel.writeUTF(name);
-            ctChannel.readBoolean();
+            if (connected) {
+                ctChannel.readBoolean();
+            } else {
+                failedChannelNames.add(name);
+            }
+        }
+        // 如果一条传输通道都没连上，宣告后结束，避免进入传输流程后死锁
+        if (connections.isEmpty()) {
+            callback.onConnectSuccess(new ArrayList<String>(), failedChannelNames);
+            try {
+                ctChannel.close();
+            } catch (IOException ignored) {
+            }
+            return false;
         }
         //初始化缓冲区块
         int bufferCount = ctChannel.readInt();
@@ -141,7 +155,12 @@ public abstract class HFXClient extends HFXService {
         for (TransferConnection connection : connections) {
             channelNames.add(connection.iName);
         }
-        callback.onConnectSuccess(channelNames);
+        if (failedChannelNames.isEmpty()) {
+            callback.onConnectSuccess(channelNames);
+        } else {
+            // 部分通道未连接时，也要正常进入传输流程，并对外宣告连接结果
+            callback.onConnectSuccess(channelNames, failedChannelNames);
+        }
         return true;
     }
 

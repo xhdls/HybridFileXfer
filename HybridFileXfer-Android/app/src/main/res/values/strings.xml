@@ -13,6 +13,7 @@
     <string name="service_start_failed">Failed to start service, port: %1$d is occupied</string>
     <string name="yi_lian_jie">Connected</string>
     <string name="lian_jie_shi_bai">Connection failed</string>
+    <string name="connect_partial_server_summary">Connected %1$d channel(s), %2$d channel(s) failed. Transfer will use the available channels.</string>
     <string name="fu_wu_yi_guan_bi">Service has been closed</string>
     <string name="fu_wu_yi_ting_zhi">Service has stopped</string>
     <string name="qi_dong_fu_wu_qi_bing_deng_dai_lian_jie">Start the server and wait for connection</string>
@@ -112,6 +113,13 @@
     <string name="connecting_server">Connecting to server…</string>
     <string name="waiting_for_tasks">Waiting for tasks</string>
     <string name="connection_successful">Connection successful!</string>
+    <string name="transfer_channel_connection_failed_skipped">Channel %1$s (%2$s) failed to connect. Skipped, connection continues.</string>
+    <string name="select_device">Select device</string>
+    <string name="no_device_found">No device found</string>
+    <string name="searching">Searching...</string>
+    <string name="auto_search">Auto search</string>
+    <string name="all_transfer_channels_failed_client">All transfer channels failed to connect, no usable channel. Failed: %1$s</string>
+    <string name="connection_successful_partial">Connection successful, but some channels could not be connected. Failed channels: %1$s</string>
     <string name="connecting_controller">Connecting to control channel: %s</string>
     <string name="connection_failed">Connection failed</string>
     <string name="Inconsistent_protocol_versions">Inconsistent protocol versions, your version: %d, peer version: %d</string>
@@ -140,4 +148,16 @@
     <string name="controller_channel_ip">Controller channel IP</string>
     <string name="any_connectable_network_card_ip">Any connectable network card IP</string>
     <string name="home_dir">Home directory</string>
+    <string name="clip_sync">剪贴板同步</string>
+    <string name="clip_sync_desc">电脑 ↔ 手机双向同步，手机之间可互连</string>
+    <string name="clip_history">历史</string>
+    <string name="clip_peer_ip_hint">输入手机/电脑 IP（如 192.168.1.5）</string>
+    <string name="clip_peer_add">连接</string>
+    <string name="clip_peer_none">已连接设备：无（输入 IP 连接另一台手机）</string>
+    <string name="clip_peer_saved">已保存（未连接）：%1$s（点击管理）</string>
+    <string name="clip_peer_connected">已连接设备：%1$s（点击管理）</string>
+    <string name="clip_peer_added">已添加设备 %1$s，正在连接…</string>
+    <string name="clip_peer_manager">已保存设备（勾选后删除）</string>
+    <string name="clip_peer_delete_selected">删除选中</string>
+    <string name="clip_peer_close">关闭</string>
 </resources>

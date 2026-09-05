@@ -13,6 +13,7 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.text.TextUtils;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -22,6 +23,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.net.InetAddress;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -108,8 +110,25 @@ public class ClientActivity extends AppCompatActivity implements ServiceConnecti
         new ConnectServerTask(new ConnectServerTask.Callback() {
             @Override
             public void onConnectSuccess(List<String> channelNames) {
+                onConnectSuccess(channelNames, new ArrayList<String>());
+            }
+
+            @Override
+            public void onConnectSuccess(List<String> channelNames, List<String> failedChannelNames) {
+                if (channelNames.isEmpty()) {
+                    progressDialog.dismiss();
+                    dialogErrorMessage(getString(R.string.connection_failed),
+                            getString(R.string.all_transfer_channels_failed_client,
+                                    TextUtils.join(", ", failedChannelNames)));
+                    return;
+                }
                 txvState.setText(R.string.waiting_for_tasks);
-                Toast.makeText(context, R.string.connection_successful, Toast.LENGTH_SHORT).show();
+                if (failedChannelNames.isEmpty()) {
+                    Toast.makeText(context, R.string.connection_successful, Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(context, getString(R.string.connection_successful_partial,
+                            TextUtils.join(", ", failedChannelNames)), Toast.LENGTH_LONG).show();
+                }
                 progressDialog.dismiss();
                 LayoutInflater inflater = LayoutInflater.from(context);
                 for (String channelName : channelNames) {
@@ -151,10 +170,11 @@ public class ClientActivity extends AppCompatActivity implements ServiceConnecti
 
             @Override
             public void onConnectTransferChannelFailed(String name, InetAddress inetAddress, Exception e) {
-                progressDialog.dismiss();
-                dialogErrorMessage(getString(R.string.connection_failed),
-                        String.format(getString(R.string.transfer_channel_connection_failed),
-                        name, inetAddress.getHostAddress(), e));
+                // 这不是致命错误：部分通道失败时应继续尝试其他通道，最后统一在 onConnectSuccess 里汇总。
+                Toast.makeText(context,
+                        getString(R.string.transfer_channel_connection_failed_skipped,
+                                name, inetAddress.getHostAddress()),
+                        Toast.LENGTH_LONG).show();
             }
 
             @Override

@@ -14,7 +14,9 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.Menu;
@@ -24,6 +26,8 @@ import android.widget.AdapterView;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.Spinner;
+import android.widget.Switch;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
@@ -37,11 +41,19 @@ import androidx.recyclerview.widget.RecyclerView;
 import java.io.IOException;
 import java.net.SocketException;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.List;
+
+import top.weixiansen574.hybridfilexfer.core.DiscoveredServer;
+import top.weixiansen574.hybridfilexfer.core.DiscoveryClient;
+import top.weixiansen574.hybridfilexfer.core.DiscoveryServer;
 
 import rikka.shizuku.Shizuku;
 import top.weixiansen574.async.BackstageTask;
 import top.weixiansen574.hybridfilexfer.aidl.IIOService;
+import top.weixiansen574.hybridfilexfer.clipsync.ClipHistory;
+import top.weixiansen574.hybridfilexfer.clipsync.ClipSyncService;
+import top.weixiansen574.hybridfilexfer.clipsync.HistoryActivity;
 import top.weixiansen574.hybridfilexfer.core.bean.ServerNetInterface;
 import top.weixiansen574.hybridfilexfer.droidcore.HFXServer;
 import top.weixiansen574.hybridfilexfer.droidcore.StartServerTask;
@@ -59,7 +71,15 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
     Context context;
     private boolean isShizuku = false;
     private HFXServer server;
+    private DiscoveryServer discoveryServer;
     private Config config;
+    private Switch clipSyncSwitch;
+    private TextView clipSyncStatus;
+    private Button clipHistoryBtn;
+    private EditText etClipPeerIp;
+    private Button btnClipAddPeer;
+    private TextView tvClipPeers;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -100,6 +120,53 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
 
             }
         });
+
+        // 剪贴板同步（并入自 ClipSync）：开关 + 历史入口 + 状态显示
+        clipSyncSwitch = findViewById(R.id.switch_clip_sync);
+        clipSyncStatus = findViewById(R.id.tv_clip_status);
+        clipHistoryBtn = findViewById(R.id.btn_clip_history);
+        clipSyncSwitch.setChecked(isClipSyncEnabled());
+        clipSyncSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            getSharedPreferences(ClipSyncService.PREFS, MODE_PRIVATE)
+                    .edit().putBoolean(ClipSyncService.PREF_ENABLED, isChecked).apply();
+            if (isChecked) {
+                startClipSyncService();
+            } else {
+                stopService(new Intent(context, ClipSyncService.class)
+                        .setAction(ClipSyncService.ACTION_STOP));
+                clipSyncStatus.setText(R.string.clip_sync_desc);
+            }
+        });
+        clipHistoryBtn.setOnClickListener(v ->
+                startActivity(new Intent(context, HistoryActivity.class)));
+
+        // v2：连接另一台手机（手机 ↔ 手机同步）
+        etClipPeerIp = findViewById(R.id.et_clip_peer_ip);
+        btnClipAddPeer = findViewById(R.id.btn_clip_add_peer);
+        tvClipPeers = findViewById(R.id.tv_clip_peers);
+        btnClipAddPeer.setOnClickListener(v -> addPeer());
+        tvClipPeers.setOnClickListener(v -> showPeerManager());
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        // 开关处于开启状态时确保服务在跑（App 被系统回收后回到前台也能自动恢复）
+        if (isClipSyncEnabled()) {
+            startClipSyncService();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        uiHandler.post(clipStatusUpdater);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        uiHandler.removeCallbacks(clipStatusUpdater);
     }
 
     @Override
@@ -180,6 +247,12 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
     public void onServiceConnected(ComponentName name, IBinder service) {
         IIOService iioService = IIOService.Stub.asInterface(service);
         server = new HFXServer(iioService);
+        discoveryServer = new DiscoveryServer(Build.MODEL, "android", config.getServerPort());
+        try {
+            discoveryServer.start();
+        } catch (Exception e) {
+            Toast.makeText(context, "Discovery failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
         StartServerCallback callback = new StartServerCallback() {
             @Override
             public void onBindFailed(int port) {
@@ -223,12 +296,21 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
             }
 
             @Override
-            public void onConnectSuccess() {
+            public void onConnectSuccess(int connectedCount, int failedCount) {
                 toTransfer.setEnabled(true);
                 //设置静态实例，使得传输Activity能使用
                 HFXServer.instance = server;
+                // 电脑已连上：若剪贴板同步开关是开的，立即通知电脑连接 5940
+                if (ClipSyncService.isRunningInstance) {
+                    HFXServer.notifyClipSyncState(true);
+                }
                 //TODO 国际化
                 startServerBtn.setText(R.string.duan_kai_lian_jie);
+                if (failedCount > 0) {
+                    Toast.makeText(context,
+                            getString(R.string.connect_partial_server_summary, connectedCount, failedCount),
+                            Toast.LENGTH_LONG).show();
+                }
             }
 
             @Override
@@ -243,6 +325,7 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
 
     @Override
     public void onServiceDisconnected(ComponentName name) {
+        if (discoveryServer != null) { discoveryServer.stop(); discoveryServer = null; }
         System.out.println("onServiceDisconnected");
     }
 
@@ -394,6 +477,46 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
                 .setPositiveButton(R.string.ok, null)
                 .show();
 
+        Button btnAutoSearch = dialog.findViewById(R.id.btn_auto_search);
+        if (btnAutoSearch != null) {
+            btnAutoSearch.setOnClickListener(v -> {
+                btnAutoSearch.setEnabled(false);
+                btnAutoSearch.setText(R.string.searching);
+                new Thread(() -> {
+                    try {
+                        List<DiscoveredServer> servers = DiscoveryClient.discover(2500);
+                        runOnUiThread(() -> {
+                            if (servers.isEmpty()) {
+                                Toast.makeText(context, R.string.no_device_found, Toast.LENGTH_SHORT).show();
+                            } else if (servers.size() == 1) {
+                                editIp.setText(servers.get(0).ips.get(0));
+                                Toast.makeText(context, servers.get(0).toString(), Toast.LENGTH_SHORT).show();
+                            } else {
+                                String[] items = new String[servers.size()];
+                                for (int i = 0; i < servers.size(); i++) {
+                                    items[i] = "[" + (i + 1) + "] " + servers.get(i).toString();
+                                }
+                                new AlertDialog.Builder(context)
+                                        .setTitle(R.string.select_device)
+                                        .setItems(items, (d, which) -> {
+                                            editIp.setText(servers.get(which).ips.get(0));
+                                        })
+                                        .show();
+                            }
+                            btnAutoSearch.setEnabled(true);
+                            btnAutoSearch.setText(R.string.auto_search);
+                        });
+                    } catch (Exception e) {
+                        runOnUiThread(() -> {
+                            Toast.makeText(context, e.getMessage(), Toast.LENGTH_SHORT).show();
+                            btnAutoSearch.setEnabled(true);
+                            btnAutoSearch.setText(R.string.auto_search);
+                        });
+                    }
+                }).start();
+            });
+        }
+
         dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(v -> {
             String ip = editIp.getText().toString();
             if (TextUtils.isEmpty(ip)) {
@@ -475,6 +598,7 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
     }
 
     private void changeToStartState() {
+        if (discoveryServer != null) { discoveryServer.stop(); discoveryServer = null; }
         netCardsAdapter.setEnableModify(true);
         startServerBtn.setEnabled(true);
         startServerBtn.setText(R.string.qi_dong_fu_wu_qi_bing_deng_dai_lian_jie);
@@ -482,8 +606,120 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
         unbindService();
     }
 
+    /** 剪贴板同步开关是否打开（默认开启；关闭后复制内容不会同步到电脑） */
+    private boolean isClipSyncEnabled() {
+        return getSharedPreferences(ClipSyncService.PREFS, MODE_PRIVATE)
+                .getBoolean(ClipSyncService.PREF_ENABLED, true);
+    }
+
+    /** 启动剪贴板同步前台服务（已在运行则跳过） */
+    private void startClipSyncService() {
+        if (ClipSyncService.isRunningInstance) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this,
+                    new String[]{Manifest.permission.POST_NOTIFICATIONS}, 3);
+        }
+        Intent intent = new Intent(context, ClipSyncService.class);
+        intent.setAction(ClipSyncService.ACTION_START);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ContextCompat.startForegroundService(context, intent);
+        } else {
+            context.startService(intent);
+        }
+    }
+
+    /** 每秒刷新剪贴板同步状态与历史条数 */
+    private final Runnable clipStatusUpdater = new Runnable() {
+        @Override
+        public void run() {
+            if (clipSyncStatus != null) {
+                clipSyncStatus.setText(ClipSyncService.isRunningInstance
+                        ? ClipSyncService.statusText
+                        : getString(R.string.clip_sync_desc));
+            }
+            if (clipHistoryBtn != null) {
+                int n = ClipHistory.count();
+                clipHistoryBtn.setText(n > 0
+                        ? getString(R.string.clip_history) + " (" + n + ")"
+                        : getString(R.string.clip_history));
+            }
+            if (tvClipPeers != null) {
+                java.util.List<String> connected = ClipSyncService.getConnectedPeers();
+                java.util.List<String> saved = ClipSyncService.getSavedPeers();
+                if (!connected.isEmpty()) {
+                    tvClipPeers.setText(getString(R.string.clip_peer_connected,
+                            android.text.TextUtils.join(", ", connected)));
+                } else if (!saved.isEmpty()) {
+                    tvClipPeers.setText(getString(R.string.clip_peer_saved,
+                            android.text.TextUtils.join(", ", saved)));
+                } else {
+                    tvClipPeers.setText(getString(R.string.clip_peer_none));
+                }
+            }
+            uiHandler.postDelayed(this, 1000);
+        }
+    };
+
+    /** 添加一台对端设备（另一台手机，或支持 CLIPSYNC 协议的设备） */
+    private void addPeer() {
+        String ip = etClipPeerIp.getText().toString().trim();
+        if (ip.isEmpty()) {
+            Toast.makeText(context, R.string.clip_peer_ip_hint, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!ClipSyncService.isRunningInstance) {
+            startClipSyncService();
+            // 服务实例异步就绪，稍等片刻再发起连接
+            uiHandler.postDelayed(() -> ClipSyncService.addPeer(ip), 800);
+        } else {
+            ClipSyncService.addPeer(ip);
+        }
+        etClipPeerIp.setText("");
+        Toast.makeText(context, getString(R.string.clip_peer_added, ip), Toast.LENGTH_SHORT).show();
+    }
+
+    /** 管理已保存的对端设备（勾选删除） */
+    private void showPeerManager() {
+        java.util.List<String> saved = ClipSyncService.getSavedPeers();
+        if (saved.isEmpty()) {
+            Toast.makeText(context, R.string.clip_peer_none, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        java.util.List<String> connected = ClipSyncService.getConnectedPeers();
+        String[] items = new String[saved.size()];
+        boolean[] checked = new boolean[saved.size()];
+        for (int i = 0; i < saved.size(); i++) {
+            String ip = saved.get(i);
+            boolean on = false;
+            for (String c : connected) {
+                if (c.endsWith("(" + ip + ")")) {
+                    on = true;
+                    break;
+                }
+            }
+            items[i] = ip + (on ? "（已连接）" : "（未连接）");
+        }
+        new androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle(R.string.clip_peer_manager)
+                .setMultiChoiceItems(items, checked, null)
+                .setPositiveButton(R.string.clip_peer_delete_selected, (d, w) -> {
+                    for (int i = 0; i < checked.length; i++) {
+                        if (checked[i]) {
+                            ClipSyncService.removePeer(saved.get(i));
+                        }
+                    }
+                })
+                .setNegativeButton(R.string.clip_peer_close, null)
+                .show();
+    }
+
     private void disconnect(boolean toast) {
         startServerBtn.setEnabled(false);
+        if (discoveryServer != null) { discoveryServer.stop(); discoveryServer = null; }
         if (HFXServer.instance == null) {
             server.closeServerSocket();
         } else {

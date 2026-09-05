@@ -13,6 +13,7 @@
     <string name="service_start_failed">サービスの開始に失敗しました。ポート：%1$d が使用中です</string>
     <string name="yi_lian_jie">接続済み</string>
     <string name="lian_jie_shi_bai">接続に失敗しました</string>
+    <string name="connect_partial_server_summary">%1$d チャンネル接続済み、%2$d チャンネル接続失敗。利用可能なチャンネルで転送します。</string>
     <string name="fu_wu_yi_guan_bi">サービスが閉じられました</string>
     <string name="fu_wu_yi_ting_zhi">サービスが停止しました</string>
     <string name="qi_dong_fu_wu_qi_bing_deng_dai_lian_jie">サーバーを起動して接続を待っています</string>
@@ -112,6 +113,13 @@
     <string name="connecting_server">サーバーに接続中……</string>
     <string name="waiting_for_tasks">タスクを待機中</string>
     <string name="connection_successful">接続に成功しました！</string>
+    <string name="transfer_channel_connection_failed_skipped">チャンネル %1$s (%2$s) の接続に失敗しました。スキップして接続を続行します。</string>
+    <string name="select_device">デバイスを選択</string>
+    <string name="no_device_found">デバイスが見つかりません</string>
+    <string name="searching">検索中...</string>
+    <string name="auto_search">自動検索</string>
+    <string name="all_transfer_channels_failed_client">すべての転送チャンネルに接続できませんでした。使用可能なチャンネルがありません。失敗：%1$s</string>
+    <string name="connection_successful_partial">接続に成功しましたが、一部のチャンネルに接続できませんでした。失敗チャンネル：%1$s</string>
     <string name="connecting_controller">制御チャネルに接続中：%s</string>
     <string name="connection_failed">接続に失敗しました</string>
     <string name="Inconsistent_protocol_versions">プロトコルバージョンが一致しません。あなたのバージョン：%d、相手のバージョン：%d</string>

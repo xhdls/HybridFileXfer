@@ -10,6 +10,9 @@
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:allowBackup="true"
@@ -58,6 +61,27 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 剪贴板同步（并入自 ClipSync） -->
+        <activity
+            android:name=".clipsync.HistoryActivity"
+            android:exported="false" />
+
+        <service
+            android:name=".clipsync.ClipSyncService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- 剪贴板图片同步用 FileProvider（把缓存图片以 content:// Uri 放入剪贴板） -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>

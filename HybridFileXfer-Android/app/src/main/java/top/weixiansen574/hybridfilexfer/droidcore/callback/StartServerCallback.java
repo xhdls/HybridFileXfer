@@ -9,5 +9,5 @@ public interface StartServerCallback extends BackstageTask.BaseEventHandler {
     void onAcceptFailed(String name);
     void onPcOOM();
     void onMeOOM(int created, int localBufferCount);
-    void onConnectSuccess();
+    void onConnectSuccess(int connectedCount, int failedCount);
 }

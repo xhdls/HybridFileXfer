@@ -12,6 +12,7 @@
     <string name="service_start_failed">啟動服務失敗，端口：%1$d 被佔用</string>
     <string name="yi_lian_jie">已連接</string>
     <string name="lian_jie_shi_bai">連接失敗</string>
+    <string name="connect_partial_server_summary">已連接 %1$d 個通道，另有 %2$d 個通道連接失敗，將使用可用通道傳輸。</string>
     <string name="fu_wu_yi_guan_bi">服務已關閉</string>
     <string name="fu_wu_yi_ting_zhi">服務已停止</string>
     <string name="qi_dong_fu_wu_qi_bing_deng_dai_lian_jie">啟動伺服器並等待連接</string>
@@ -111,6 +112,13 @@
     <string name="connecting_server">正在連接服務端……</string>
     <string name="waiting_for_tasks">等待任務</string>
     <string name="connection_successful">連接成功！</string>
+    <string name="transfer_channel_connection_failed_skipped">通道 %1$s（%2$s）連接失敗，已跳過，連接繼續。</string>
+    <string name="select_device">選擇設備</string>
+    <string name="no_device_found">未發現設備</string>
+    <string name="searching">搜索中...</string>
+    <string name="auto_search">自動搜索</string>
+    <string name="all_transfer_channels_failed_client">所有傳輸通道均連接失敗，沒有可用通道。失敗通道：%1$s</string>
+    <string name="connection_successful_partial">連接成功，但部分通道未連接。未連接通道：%1$s</string>
     <string name="connecting_controller">正在連接控制通道：%s</string>
     <string name="connection_failed">連接失敗</string>
     <string name="Inconsistent_protocol_versions">協議版本不一致，你的版本：%d，對方版本：%d</string>

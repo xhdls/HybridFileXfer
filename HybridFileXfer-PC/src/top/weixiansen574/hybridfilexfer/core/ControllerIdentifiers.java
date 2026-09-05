@@ -7,6 +7,8 @@ public class ControllerIdentifiers {
     public static final short MKDIR = 3;
     public static final short REQUEST_RECEIVE = 10;
     public static final short REQUEST_SEND = 11;
+    /** 手机→电脑：剪贴板同步开关状态通知，载荷 boolean（true=已开启，false=已关闭）。302 协议新增 */
+    public static final short CLIP_SYNC_NOTIFY = 20;
 
     //就让魔法打败魔法吧！
     /**

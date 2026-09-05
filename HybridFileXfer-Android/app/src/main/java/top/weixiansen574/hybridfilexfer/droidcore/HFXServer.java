@@ -58,6 +58,7 @@ public class HFXServer extends HFXService {
         DataByteChannel ctChannel;
         //传输通道
         List<TransferConnection> connections;
+        int failedCount = 0;
         //第一此accept的为控制通道
         conn:
         while (true) {
@@ -97,6 +98,7 @@ public class HFXServer extends HFXService {
             }
             //连接传输通道
             connections = new ArrayList<>(interfaceList.size());
+            failedCount = 0;
             for (int i = 0; i < interfaceList.size(); i++) {
                 //对方连接通道是否成功
                 boolean succeed = ctChannel.readBoolean();
@@ -108,11 +110,17 @@ public class HFXServer extends HFXService {
                     ctChannel.writeBoolean(true);
                     callback.onAccepted(name);
                 } else {
-                    ctChannel.writeBoolean(false);
-                    ctChannel.close();
+                    // 该通道未连上：不终止本次连接，跳过并记录失败即可。
+                    // 注意失败时不再写回确认，客户端失败分支也不会读取确认，双方保持同步。
+                    failedCount++;
                     callback.onAcceptFailed(name);
-                    continue conn;
                 }
+            }
+            // 一条传输通道都没连上时，关闭本次控制通道并回到 accept 循环，
+            // 让电脑端可以重新发起连接。
+            if (connections.isEmpty()) {
+                ctChannel.close();
+                continue conn;
             }
             break;
         }
@@ -149,7 +157,7 @@ public class HFXServer extends HFXService {
         this.remoteHomeDir = ctChannel.readUTF();
         this.ctChannel = ctChannel;
         this.connections = connections;
-        callback.onConnectSuccess();
+        callback.onConnectSuccess(connections.size(), failedCount);
     }
 
     public void closeServerSocket() {
@@ -161,6 +169,41 @@ public class HFXServer extends HFXService {
             }
         }
     }
+
+    /**
+     * 把剪贴板同步开关状态推送给已连接的电脑（302 协议 CLIP_SYNC_NOTIFY）。
+     * 电脑收到 true 才会连接 5940 端口，收到 false 立即断开；
+     * 未连接电脑（instance/控制通道为空）时静默忽略。
+     * 由剪贴板同步服务（ClipSyncService）调用。
+     *
+     * 注意：调用方可能在主线程（UI 回调 / Service 生命周期），
+     * 实际的网络写入必须放到后台线程，否则触发 NetworkOnMainThreadException。
+     */
+    public static void notifyClipSyncState(final boolean on) {
+        final HFXServer server = instance;
+        if (server == null || server.ctChannel == null) {
+            return;
+        }
+        final DataByteChannel channel = server.ctChannel;
+        CLIP_NOTIFY_EXECUTOR.execute(() -> {
+            try {
+                synchronized (channel) {
+                    channel.writeShort(ControllerIdentifiers.CLIP_SYNC_NOTIFY);
+                    channel.writeBoolean(on);
+                }
+            } catch (IOException ignored) {
+                // 电脑已断开，忽略
+            }
+        });
+    }
+
+    /** 剪贴板通知专用写线程（单线程串行化，守护线程不阻止进程退出） */
+    private static final java.util.concurrent.ExecutorService CLIP_NOTIFY_EXECUTOR =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "ClipSync-Notify");
+                t.setDaemon(true);
+                return t;
+            });
 
     public void disconnect(BackstageTask.BaseEventHandler callback) {
         new DisconnectTask(callback, this).execute();

@@ -12,6 +12,7 @@
     <string name="service_start_failed">서비스 시작 실패, 포트: %1$d 가 사용 중입니다</string>
     <string name="yi_lian_jie">연결됨</string>
     <string name="lian_jie_shi_bai">연결 실패</string>
+    <string name="connect_partial_server_summary">%1$d개 채널 연결됨, %2$d개 채널 연결 실패. 사용 가능한 채널로 전송합니다.</string>
     <string name="fu_wu_yi_guan_bi">서비스가 종료되었습니다</string>
     <string name="fu_wu_yi_ting_zhi">서비스가 중지되었습니다</string>
     <string name="qi_dong_fu_wu_qi_bing_deng_dai_lian_jie">서버를 시작하고 연결을 기다리는 중</string>
@@ -111,6 +112,13 @@
     <string name="connecting_server">서버에 연결 중……</string>
     <string name="waiting_for_tasks">작업 대기 중</string>
     <string name="connection_successful">연결 성공!</string>
+    <string name="transfer_channel_connection_failed_skipped">채널 %1$s(%2$s) 연결에 실패하여 건너뜁니다. 연결을 계속합니다.</string>
+    <string name="select_device">장치 선택</string>
+    <string name="no_device_found">장치를 찾지 못했습니다</string>
+    <string name="searching">검색 중...</string>
+    <string name="auto_search">자동 검색</string>
+    <string name="all_transfer_channels_failed_client">모든 전송 채널에 연결하지 못했습니다. 사용 가능한 채널이 없습니다. 실패: %1$s</string>
+    <string name="connection_successful_partial">연결에 성공했지만 일부 채널에 연결하지 못했습니다. 실패 채널: %1$s</string>
     <string name="connecting_controller">제어 채널 연결 중: %s</string>
     <string name="connection_failed">연결 실패</string>
     <string name="Inconsistent_protocol_versions">프로토콜 버전이 일치하지 않습니다. 당신의 버전: %d, 상대방 버전: %d</string>

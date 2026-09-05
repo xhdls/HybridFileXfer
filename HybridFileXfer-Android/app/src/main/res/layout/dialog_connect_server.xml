@@ -39,6 +39,14 @@
         android:textColor="@color/fond"
         android:textSize="15sp" />
 
+    <Button
+        android:id="@+id/btn_auto_search"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="25dp"
+        android:layout_marginTop="5dp"
+        android:text="@string/auto_search" />
+
     <EditText
         android:id="@+id/edit_server_controller_ip"
         android:layout_width="match_parent"
