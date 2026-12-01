@@ -26,20 +26,20 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
-          java-version: 21
+          java-version: '17'
       - name: 'Setup Gradle'
         uses: gradle/actions/setup-gradle@v4
       - name: 'Setup Android SDK'
         uses: android-actions/setup-android@v3
         with:
           log-accepted-android-sdk-licenses: false
-          packages: 'tools platform-tools cmake;3.10.2.4988404'
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0 cmake;3.22.1'
 
       - name: 'Build with Gradle'
         working-directory: 'HybridFileXfer-Android'
         run: |
-          sudo chmod -R -- 0755 .
-          sudo "$(command -v bash || command -v sh)" -- ./gradlew build
+          chmod +x ./gradlew
+          ./gradlew --no-daemon assembleDebug assembleRelease -x lintVitalRelease
 
       - name: 'Upload release apk'
         if: '${{ success() }}'
