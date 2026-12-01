@@ -153,11 +153,52 @@
     <string name="clip_history">历史</string>
     <string name="clip_peer_ip_hint">输入手机/电脑 IP（如 192.168.1.5）</string>
     <string name="clip_peer_add">连接</string>
-    <string name="clip_peer_none">已连接设备：无（输入 IP 连接另一台手机）</string>
+    <string name="clip_peer_none">已连接设备：无（电脑/手机连入后自动显示，也可输入 IP 连接另一台手机）</string>
+    <string name="clip_peer_empty">还没有保存的设备（输入 IP 连接后可管理）</string>
+    <string name="ben_di_wen_jian_lie_bu_shi_bai">本地文件读取失败：存储服务已被系统回收，自动恢复也未能成功，请退出传输界面后重新启动服务器</string>
+    <!-- 存储服务（:IOService 进程）被系统回收后的自动恢复提示 -->
+    <string name="cun_chu_fu_wu_hui_shou_zhong">存储服务已被系统回收，正在自动恢复…</string>
+    <string name="cun_chu_fu_wu_yi_hui_fu">存储服务已自动恢复，请再试一次</string>
+    <string name="cun_chu_fu_wu_bu_ke_yong">存储服务启动失败（Shizuku 是否已掉线？请重试，或改用无线模式）</string>
     <string name="clip_peer_saved">已保存（未连接）：%1$s（点击管理）</string>
     <string name="clip_peer_connected">已连接设备：%1$s（点击管理）</string>
     <string name="clip_peer_added">已添加设备 %1$s，正在连接…</string>
     <string name="clip_peer_manager">已保存设备（勾选后删除）</string>
     <string name="clip_peer_delete_selected">删除选中</string>
     <string name="clip_peer_close">关闭</string>
+
+    <!-- 手机打字发送到电脑（独立页面） -->
+    <string name="clip_send_title">打字发送到电脑</string>
+    <string name="clip_send_hint">在这里输入要同步到电脑的文字（手机打字/语音输入更方便）</string>
+    <string name="clip_send">发送文字</string>
+    <string name="clip_send_image">发图片</string>
+    <string name="clip_send_image_processing">处理中…</string>
+    <string name="clip_send_open">打开</string>
+    <string name="clip_send_open_desc">手机上打字或选图，一键推到电脑剪贴板</string>
+    <string name="clip_send_status_online">已连接 %1$d 台设备，发送后在电脑上按 Ctrl+V 粘贴</string>
+    <string name="clip_send_status_offline">还没有设备在线：请先连上电脑（发送的内容会存进「历史」）</string>
+    <string name="clip_send_to_clipboard">同时写入手机剪贴板</string>
+    <string name="clip_send_empty">先输入要发送的文字</string>
+    <string name="clip_send_starting">剪贴板同步正在启动，稍候自动发送…</string>
+    <string name="clip_send_ok">已发送到 %1$d 台设备，在电脑上按 Ctrl+V 粘贴</string>
+    <string name="clip_send_no_device">发送失败：没有设备在线（已存入「历史」，可稍后手动推送）</string>
+    <string name="clip_send_no_service">剪贴板同步未启动，请稍后再试</string>
+    <string name="clip_send_too_large_image">图片体积超出单条协议上限，请换一张或裁剪后再试</string>
+    <string name="clip_send_image_ok">已发送图片（%1$d KB）到 %2$d 台设备，在电脑上按 Ctrl+V 粘贴</string>
+    <string name="clip_send_images_ok">已发送 %1$d 张图片到 %2$d 台设备（电脑可按 Ctrl+V 或 Win+V 粘贴）</string>
+    <string name="clip_send_image_no_device">发送失败：没有设备在线（图片已存入「历史」，可稍后手动推送）</string>
+    <string name="clip_send_images_no_device">%1$d 张图片发送失败：没有设备在线（已存入「历史」，可稍后手动推送）</string>
+    <string name="clip_send_image_read_failed">无法读取所选图片，请确认文件有效</string>
+    <string name="clip_send_images_partial_read_failed">已跳过 %1$d 张无法读取的图片</string>
+    <string name="clip_send_image_preview_info">已选图片 · %1$d×%2$d · %3$d KB</string>
+    <string name="clip_send_images_preview_info">已选 %1$d 张图片 · 共 %2$d KB</string>
+    <string name="clip_send_image_sending">正在发送…</string>
+    <string name="clip_send_images_sending">正在发送第 %1$d/%2$d 张…</string>
+    <string name="clip_send_image_status_ok">已发送到 %1$d 台设备（Ctrl+V 粘贴）</string>
+    <string name="clip_send_images_status_ok">已发送 %1$d 张到 %2$d 台设备（Win+V 可看历史）</string>
+    <string name="clip_send_image_status_offline">未送达：没有设备在线（已存「历史」）</string>
+    <string name="clip_send_image_status_failed">发送失败：请稍后重发</string>
+    <string name="clip_send_image_resend">重发</string>
+    <string name="clip_send_image_clear">关闭</string>
+    <string name="clip_send_too_long">文字过长：%1$d 字节，单次上限 %2$d 字节（约 2 万汉字），请分段发送</string>
 </resources>

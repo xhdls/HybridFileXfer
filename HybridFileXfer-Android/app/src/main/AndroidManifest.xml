@@ -67,6 +67,13 @@
             android:name=".clipsync.HistoryActivity"
             android:exported="false" />
 
+        <!-- 手机打字发送到电脑（键盘弹起时窗口整体收缩，保证光标可见） -->
+        <activity
+            android:name=".clipsync.SendTextActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".clipsync.ClipSyncService"
             android:exported="false"

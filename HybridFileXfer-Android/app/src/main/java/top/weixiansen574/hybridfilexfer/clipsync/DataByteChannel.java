@@ -13,6 +13,8 @@ import java.nio.charset.StandardCharsets;
  * 与 HybridFileXfer 的 DataByteChannel 相同的字节序（大端）与编码（UTF-8）。
  */
 public class DataByteChannel implements ByteChannel, DataInput, DataOutput {
+    /** writeUTF 的单条上限：长度用 unsigned short 记录，最多 65535 字节（约 2.1 万汉字 / 6.5 万字母） */
+    public static final int MAX_UTF_BYTES = 65535;
     private final ByteChannel origin;
     // 读、写各用独立缓冲，避免收发线程并发操作同一 ByteBuffer 造成数据错乱
     private final ByteBuffer readBuffer = ByteBuffer.allocate(8);
@@ -223,8 +225,8 @@ public class DataByteChannel implements ByteChannel, DataInput, DataOutput {
     @Override
     public void writeUTF(String s) throws IOException {
         byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > 65535) {
-            throw new IOException("String too long");
+        if (bytes.length > MAX_UTF_BYTES) {
+            throw new IOException("String too long: " + bytes.length + " bytes, limit " + MAX_UTF_BYTES);
         }
         writeShort(bytes.length);
         write(bytes);

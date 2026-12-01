@@ -16,7 +16,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 
 import top.weixiansen574.hybridfilexfer.core.Utils;
 import top.weixiansen574.hybridfilexfer.core.bean.TrafficInfo;
@@ -65,7 +64,12 @@ public class TransferDialog {
     }
 
     public void showEvent(String iName, String event) {
-        Objects.requireNonNull(holderMap.get(iName)).transferEvent.setText(event);
+        Holder holder = holderMap.get(iName);
+        // 回调经主线程 Handler 异步投递，Activity 退出/通道名不匹配时可能找不到条目，
+        // 直接 requireNonNull 会把应用崩掉
+        if (holder != null) {
+            holder.transferEvent.setText(event);
+        }
     }
 
     public void showSpeeds(List<TrafficInfo> trafficInfoList) {

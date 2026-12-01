@@ -67,8 +67,6 @@ public class TransferActivity extends AppCompatActivity {
         shadowGroupLeft = findViewById(R.id.shadow_group_left);
         shadowGroupRight = findViewById(R.id.shadow_group_right);
         shadowGroupLeft.setVisibility(View.INVISIBLE);
-        Toolbar leftSelectToolbar = findViewById(R.id.toolbar_select_left);
-        Toolbar rightSelectToolbar = findViewById(R.id.toolbar_select_right);
 
         server = HFXServer.instance;
         if (server == null) {
@@ -77,7 +75,20 @@ public class TransferActivity extends AppCompatActivity {
             return;
         }
 
+        // IOService（存储进程）闲置 5 分钟后会被自动解绑以避免被系统回收留下死 binder，
+        // 进入本页时按需重绑；绑定就绪（或兜底超时）后再初始化左右文件列表。
+        // 首次绑定通常几百毫秒内完成，等待时间很短
+        MainActivity.ensureIoServiceForTransfer(this::initFileLists);
+    }
+
+    private void initFileLists() {
+        // 等待绑定期间用户可能已退出本页，此时不再初始化界面
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
         //初始化左边
+        Toolbar leftSelectToolbar = findViewById(R.id.toolbar_select_left);
+        Toolbar rightSelectToolbar = findViewById(R.id.toolbar_select_right);
         LinearLayoutManager layoutManager = new LinearLayoutManager(context);
         layoutManager.setOrientation(RecyclerView.VERTICAL);
         leftList.setLayoutManager(layoutManager);
@@ -127,14 +138,45 @@ public class TransferActivity extends AppCompatActivity {
                 .show());
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // 闲置解绑后回到本页：重新绑定存储服务，就绪后刷新本地列表
+        if (!MainActivity.isIoServiceAlive()) {
+            MainActivity.ensureIoServiceForTransfer(() -> {
+                if (leftRVAdapter != null && !isFinishing()) {
+                    leftRVAdapter.refresh();
+                }
+            });
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        // 离开传输界面 5 分钟后自动解绑存储服务（传输进行中会自动顺延）
+        MainActivity.scheduleIoServiceIdleUnbind();
+    }
+
     private void sendFilesToRemote(List<RemoteFile> files, Directory localDir, Directory remoteDir) {
+        saveTransferDirs(localDir, remoteDir);
         TransferDialogHandler handler = new TransferDialogHandler(context, true, server.getConnectionListINames(), rightRVAdapter);
         new SendFilesToRemoteTask(handler, server, files, localDir, remoteDir).execute();
     }
 
     private void sendFilesToShelf(List<RemoteFile> selectedItems, Directory localDir, Directory remoteDir) {
+        saveTransferDirs(localDir, remoteDir);
         TransferDialogHandler handler = new TransferDialogHandler(context, false, server.getConnectionListINames(), leftRVAdapter);
         new SendFilesToShelfTask(handler, server, selectedItems, localDir, remoteDir).execute();
+    }
+
+    private void saveTransferDirs(Directory localDir, Directory remoteDir) {
+        if (leftRVAdapter != null && localDir != null) {
+            leftRVAdapter.saveCurrentDir(localDir.path);
+        }
+        if (rightRVAdapter != null && remoteDir != null) {
+            rightRVAdapter.saveCurrentDir(remoteDir.path);
+        }
     }
 
 
@@ -440,6 +482,10 @@ public class TransferActivity extends AppCompatActivity {
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
+            // 列表可能在等待 IOService 绑定时还未初始化
+            if (leftRVAdapter == null || rightRVAdapter == null) {
+                return super.onKeyDown(keyCode, event);
+            }
             if (isLeftFocus) {
                 if (leftRVAdapter.isSelectMode()) {
                     leftRVAdapter.cancelSelect();

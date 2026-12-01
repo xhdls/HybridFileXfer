@@ -63,4 +63,34 @@ public class Config {
     public String getConnectServerControllerIp(){
         return preferences.getString("connect_server_controller_ip","");
     }
+
+    public String getLastLocalDir() {
+        return preferences.getString("last_local_dir", null);
+    }
+
+    public void setLastLocalDir(String dir) {
+        preferences.edit().putString("last_local_dir", dir).apply();
+    }
+
+    public void clearLastLocalDir() {
+        preferences.edit().remove("last_local_dir").apply();
+    }
+
+    private static String remoteDirKey(int fileSystem) {
+        return fileSystem == top.weixiansen574.hybridfilexfer.core.bean.Directory.FILE_SYSTEM_WINDOWS
+                ? "last_remote_dir_win"
+                : "last_remote_dir_unix";
+    }
+
+    public String getLastRemoteDir(int fileSystem) {
+        return preferences.getString(remoteDirKey(fileSystem), null);
+    }
+
+    public void setLastRemoteDir(int fileSystem, String dir) {
+        preferences.edit().putString(remoteDirKey(fileSystem), dir).apply();
+    }
+
+    public void clearLastRemoteDir(int fileSystem) {
+        preferences.edit().remove(remoteDirKey(fileSystem)).apply();
+    }
 }

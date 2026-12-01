@@ -22,7 +22,10 @@ public class IOService extends Service {
 
     @Override
     public void onDestroy() {
-        service.destroy();
+        // 极端时序下（从未 onBind 就被销毁）service 为 null，判空避免 NPE
+        if (service != null) {
+            service.destroy();
+        }
     }
 
     public static synchronized Shizuku.UserServiceArgs getUserServiceArgs(Context context){

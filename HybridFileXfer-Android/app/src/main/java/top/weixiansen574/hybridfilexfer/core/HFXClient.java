@@ -192,6 +192,14 @@ public abstract class HFXClient extends HFXService {
                 case ControllerIdentifiers.SHUTDOWN:
                     handleShutdown();
                     break;
+                case ControllerIdentifiers.CLIP_SYNC_NOTIFY:
+                    handleClipSyncNotify();
+                    break;
+                default:
+                    // 协议版本已在握手阶段校验过，出现未知指令说明控制通道字节流已经错位：
+                    // 未知指令的载荷长度无从得知，继续循环只会把后续所有指令读错并永久阻塞
+                    // （对端表现为"对方设备的文件夹一直加载不出来"）。直接断开，让上层报错。
+                    throw new IOException("未知的控制通道指令: " + id);
             }
         }
     }
@@ -249,6 +257,25 @@ public abstract class HFXClient extends HFXService {
         }
         callBack.onExit();
         //System.out.println("收到停止指令，客户端已正常关闭！");
+    }
+
+    /**
+     * 剪贴板同步开关状态通知（302 协议 CLIP_SYNC_NOTIFY，载荷 1 个 boolean）。
+     * <p>
+     * 手机作为客户端时（手机 ↔ 手机对传，见 ClientActivity）必须把载荷消费掉：
+     * 服务端手机会在"连接成功"和"开关变化"时发来这条通知，不读载荷就会让控制通道
+     * 字节流整体错位，之后 LIST_FILES / DELETE_FILE 等指令全部解析错误，
+     * 表现就是"管理传输的那台手机一直加载不出对方设备的文件夹"。
+     * 该通知只对电脑端有意义（电脑据此连接 5940 起同步），手机端剪贴板同步由本机
+     * ClipSyncService 独立负责，所以这里只消费、不处理。
+     */
+    private void handleClipSyncNotify() throws IOException {
+        boolean on = ctChannel.readBoolean();
+        onClipSyncNotify(on);
+    }
+
+    /** 子类可覆写以观察剪贴板同步状态通知；默认忽略，只保证控制通道字节流同步 */
+    protected void onClipSyncNotify(boolean on) {
     }
 
     private void handleListFiles() throws Exception {

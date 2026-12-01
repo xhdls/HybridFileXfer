@@ -64,10 +64,14 @@ public class ClipSyncConnection {
         return peerName != null ? peerName : remoteHost;
     }
 
-    /** 发送文本（全双工，任意方向）。失败自动断开。 */
+    /** 发送文本（全双工，任意方向）。失败自动断开；文本超长则跳过发送、保持连接，由上层提示用户。 */
     public boolean sendText(String origin, String text) {
         synchronized (sendLock) {
             try {
+                if (text != null && ClipSyncService.utf8Length(text) > DataByteChannel.MAX_UTF_BYTES) {
+                    // 超长不写也不断开：writeUTF 会因超过 65535 字节抛异常导致整个连接被误判为断线
+                    return false;
+                }
                 channel.writeShort(Protocol.CLIP_TEXT);
                 channel.writeUTF(origin);
                 channel.writeUTF(text);

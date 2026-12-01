@@ -17,6 +17,7 @@ import java.util.concurrent.LinkedBlockingDeque;
 import top.weixiansen574.async.BackstageTask;
 import top.weixiansen574.hybridfilexfer.NativeMemory;
 import top.weixiansen574.hybridfilexfer.aidl.IIOService;
+import top.weixiansen574.hybridfilexfer.aidl.ParcelableRemoteFile;
 import top.weixiansen574.hybridfilexfer.core.ControllerIdentifiers;
 import top.weixiansen574.hybridfilexfer.core.FileBlock;
 import top.weixiansen574.hybridfilexfer.core.HFXService;
@@ -33,15 +34,103 @@ import top.weixiansen574.hybridfilexfer.droidcore.callback.StartServerCallback;
 import top.weixiansen574.hybridfilexfer.core.callback.TransferFileCallback;
 import top.weixiansen574.nio.DataByteChannel;
 
-public class HFXServer extends HFXService {
+public class HFXServer extends HFXService implements IoServiceProvider {
     public static HFXServer instance;
-    protected final IIOService ioService;
+    protected IIOService ioService;
     protected ServerSocketChannel serverSocketChannel;
     protected int remoteFileSystem;
     protected String remoteHomeDir;
 
+    /** 是否有文件传输正在进行（传输走 IOService binder，解绑服务前必须等它结束） */
+    private static volatile boolean transferInProgress = false;
+
+    /** binder 失效提示（自动恢复也失败时才抛给用户看） */
+    private static final String ERR_IO_SERVICE_LOST =
+            "存储服务已被系统回收，自动恢复失败（请退出传输界面后重新启动服务器）";
+
     public HFXServer(IIOService ioService) {
         this.ioService = ioService;
+    }
+
+    /**
+     * 更新 IOService binder。:IOService 进程被系统回收后自动重启、或闲置解绑后
+     * 重新绑定时，用新 binder 替换旧的死 binder，避免后续文件 IO 全部失败。
+     */
+    public void setIoService(IIOService ioService) {
+        this.ioService = ioService;
+    }
+
+    /** 当前 IOService binder 是否存活（进程被杀后 binder 会死，继续调用只会抛异常） */
+    public boolean isIoServiceAlive() {
+        return ioService != null && ioService.asBinder().isBinderAlive();
+    }
+
+    /**
+     * 取一个可用的 binder，必要时自动重绑恢复（会阻塞，只能在后台线程调用）。
+     * 传输链路里所有本地文件 IO 都走这里，:IOService 被回收后可以自愈。
+     */
+    @Override
+    public IIOService requireIoService() throws RemoteException {
+        IIOService svc = ioService;
+        if (svc != null && svc.asBinder().isBinderAlive()) {
+            return svc;
+        }
+        IIOService fresh = recoverIoService();
+        if (fresh == null) {
+            throw new RemoteException(ERR_IO_SERVICE_LOST);
+        }
+        return fresh;
+    }
+
+    /** 强制重绑一次（用于"调用瞬间进程才被杀"的重试）；失败返回 null */
+    @Override
+    public IIOService forceRecover() {
+        return recoverIoService();
+    }
+
+    private IIOService recoverIoService() {
+        IoServiceManager mgr = IoServiceManager.peekInstance();
+        IIOService fresh = mgr != null ? mgr.ensureAlive() : null;
+        if (fresh != null) {
+            ioService = fresh;
+        }
+        return fresh;
+    }
+
+    public static boolean isTransferInProgress() {
+        return transferInProgress;
+    }
+
+    @Override
+    protected boolean sendFiles(List<RemoteFile> fileList, Directory localDir, Directory remoteDir, TransferFileCallback callback) throws IOException {
+        transferInProgress = true;
+        try {
+            // 预检：读本地文件要用的存储服务先确认可用（被回收则先自动重绑），
+            // 避免传到一半才因为 binder 死了整批失败
+            try {
+                requireIoService();
+            } catch (RemoteException e) {
+                throw new IOException(ERR_IO_SERVICE_LOST);
+            }
+            return super.sendFiles(fileList, localDir, remoteDir, callback);
+        } finally {
+            transferInProgress = false;
+        }
+    }
+
+    @Override
+    protected boolean receiveFiles(TransferFileCallback callback) throws IOException {
+        transferInProgress = true;
+        try {
+            try {
+                requireIoService();
+            } catch (RemoteException e) {
+                throw new IOException(ERR_IO_SERVICE_LOST);
+            }
+            return super.receiveFiles(callback);
+        } finally {
+            transferInProgress = false;
+        }
     }
 
     public void startServer(int port, List<ServerNetInterface> interfaceList, int localBufferCount, int remoteBufferCount, StartServerCallback callback) throws IOException {
@@ -186,8 +275,24 @@ public class HFXServer extends HFXService {
         }
         final DataByteChannel channel = server.ctChannel;
         CLIP_NOTIFY_EXECUTOR.execute(() -> {
+            // 传输期间整条控制通道都被传输协议占用，此时插播通知会把双方的字节流打乱
+            // （传输中断 / 目录列不出来）。传输结束后再发，最多等 60 秒；
+            // 仍没结束说明是超长传输，本次放弃——开关状态在下次变化时会重新通知。
+            for (int i = 0; i < 60 && transferInProgress; i++) {
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
             try {
                 synchronized (channel) {
+                    // 拿到锁后再确认一次：传输可能刚在这两句之间开始（它先置位再抢同一把锁），
+                    // 此时插播通知会落在接收/发送请求帧后面，把对端的传输握手读乱
+                    if (transferInProgress) {
+                        return;
+                    }
                     channel.writeShort(ControllerIdentifiers.CLIP_SYNC_NOTIFY);
                     channel.writeBoolean(on);
                 }
@@ -218,69 +323,129 @@ public class HFXServer extends HFXService {
     }
 
     public void sendFilesToRemote(List<RemoteFile> files, Directory localDir, Directory remoteDir, TransferFileCallback callback) throws IOException {
-        ctChannel.writeShort(ControllerIdentifiers.REQUEST_RECEIVE);//请求对方接收
-        sendFiles(files,localDir,remoteDir,callback);
+        // 先置位再写请求帧（同一把锁内），保证剪贴板通知不会插在请求帧和传输握手之间
+        transferInProgress = true;
+        try {
+            synchronized (ctChannel) {
+                ctChannel.writeShort(ControllerIdentifiers.REQUEST_RECEIVE);//请求对方接收
+            }
+            sendFiles(files,localDir,remoteDir,callback);
+        } finally {
+            transferInProgress = false;
+        }
     }
 
     public void sendFilesToShelf(List<RemoteFile> files, Directory localDir, Directory remoteDir, TransferFileCallback callback) throws IOException {
-        ctChannel.writeShort(ControllerIdentifiers.REQUEST_SEND);
-        ctChannel.writeInt(files.size());
-        for (RemoteFile file : files) {
-            ctChannel.writeUTF(file.getPath());
+        transferInProgress = true;
+        try {
+            synchronized (ctChannel) {
+                ctChannel.writeShort(ControllerIdentifiers.REQUEST_SEND);
+                ctChannel.writeInt(files.size());
+                for (RemoteFile file : files) {
+                    ctChannel.writeUTF(file.getPath());
+                }
+                ctChannel.writeUTF(localDir.path);
+                ctChannel.writeInt(localDir.fileSystem);
+                ctChannel.writeUTF(remoteDir.path);
+            }
+            receiveFiles(callback);
+        } finally {
+            transferInProgress = false;
         }
-        ctChannel.writeUTF(localDir.path);
-        ctChannel.writeInt(localDir.fileSystem);
-        ctChannel.writeUTF(remoteDir.path);
-        receiveFiles(callback);
     }
 
+    /**
+     * 列出本地目录（后台线程调用）。:IOService 被回收时自动重绑并整体重做一次：
+     * 文件列表是分块从服务进程取回的，分块 id 与进程绑定，必须整段重查。
+     */
     public List<RemoteFile> listLocalFiles(String path) throws RemoteException {
-        return listLocalFiles(ioService, path);
+        try {
+            return listLocalFiles(requireIoService(), path);
+        } catch (RemoteException e) {
+            IIOService fresh = forceRecover();
+            if (fresh == null) {
+                throw e;
+            }
+            return listLocalFiles(fresh, path);
+        }
     }
 
     public boolean deleteLocalFile(String file) throws RemoteException {
-        return ioService.deleteFile(file);
+        try {
+            return requireIoService().deleteFile(file);
+        } catch (RemoteException e) {
+            // 调用瞬间进程才被杀：重绑后重试一次
+            IIOService fresh = forceRecover();
+            if (fresh == null) {
+                throw e;
+            }
+            return fresh.deleteFile(file);
+        }
     }
 
+    /**
+     * 新建目录。可能在主线程被调用（点击「新建文件夹」），所以这里不做阻塞式恢复：
+     * binder 已死就立刻失败，由界面触发后台自动恢复并提示用户重试，避免 ANR。
+     */
     public boolean createLocalDir(String parent, String child) throws RemoteException {
-        return ioService.appendAndMkdirs(parent, child);
+        IIOService svc = ioService;
+        if (svc == null || !svc.asBinder().isBinderAlive()) {
+            throw new RemoteException(ERR_IO_SERVICE_LOST);
+        }
+        return svc.appendAndMkdirs(parent, child);
+    }
+
+    /** 后台自动恢复存储服务（不阻塞，供主线程失败后调用） */
+    public void requestIoServiceRecovery() {
+        IoServiceManager mgr = IoServiceManager.peekInstance();
+        if (mgr != null) {
+            mgr.requestBind();
+        }
     }
 
     public List<RemoteFile> listClientFiles(String path) throws IOException {
-        ctChannel.writeShort(ControllerIdentifiers.LIST_FILES);
-        ctChannel.writeUTF(path);
-        int listSize = ctChannel.readInt();
-        if (listSize == -1) {
-            return null;
+        // 锁住控制通道：剪贴板状态通知由 CLIP_NOTIFY_EXECUTOR 线程写同一条通道，
+        // 两个线程同时写会让字节流交错，双方一起错位（列目录卡死/传输失败）
+        synchronized (ctChannel) {
+            ctChannel.writeShort(ControllerIdentifiers.LIST_FILES);
+            ctChannel.writeUTF(path);
+            int listSize = ctChannel.readInt();
+            if (listSize == -1) {
+                return null;
+            }
+            ArrayList<RemoteFile> remoteFiles = new ArrayList<>(listSize);
+            //| name       | path       | lastModified | size    | isDirectory |
+            //| ---------- | ---------- | ------------ | ------- | ----------- |
+            //| String:UTF | String:UTF | long:8b      | long:8b | boolean     |
+            for (int i = 0; i < listSize; i++) {
+                RemoteFile remoteFile = new RemoteFile(
+                        ctChannel.readUTF(),//name
+                        ctChannel.readUTF(),//path
+                        ctChannel.readLong(),//lastModified
+                        ctChannel.readLong(),//size
+                        ctChannel.readBoolean()//isDirectory
+                );
+                remoteFiles.add(remoteFile);
+            }
+            return remoteFiles;
         }
-        ArrayList<RemoteFile> remoteFiles = new ArrayList<>(listSize);
-        //| name       | path       | lastModified | size    | isDirectory |
-        //| ---------- | ---------- | ------------ | ------- | ----------- |
-        //| String:UTF | String:UTF | long:8b      | long:8b | boolean     |
-        for (int i = 0; i < listSize; i++) {
-            RemoteFile remoteFile = new RemoteFile(
-                    ctChannel.readUTF(),//name
-                    ctChannel.readUTF(),//path
-                    ctChannel.readLong(),//lastModified
-                    ctChannel.readLong(),//size
-                    ctChannel.readBoolean()//isDirectory
-            );
-            remoteFiles.add(remoteFile);
-        }
-        return remoteFiles;
     }
 
     public boolean deleteRemoteFile(String file) throws IOException {
-        ctChannel.writeShort(ControllerIdentifiers.DELETE_FILE);
-        ctChannel.writeUTF(file);
-        return ctChannel.readBoolean();
+        synchronized (ctChannel) {
+            ctChannel.writeShort(ControllerIdentifiers.DELETE_FILE);
+            ctChannel.writeUTF(file);
+            return ctChannel.readBoolean();
+        }
     }
 
     public boolean createRemoteDir(String parent, String child) throws IOException {
-        ctChannel.writeShort(ControllerIdentifiers.MKDIR);
-        ctChannel.writeUTF(parent);
-        ctChannel.writeUTF(child);
-        return ctChannel.readBoolean();
+        synchronized (ctChannel) {
+            ctChannel.writeShort(ControllerIdentifiers.MKDIR);
+            ctChannel.writeUTF(parent);
+            ctChannel.writeUTF(child);
+            return ctChannel.readBoolean();
+        }
     }
 
     public static List<RemoteFile> listLocalFiles(IIOService ioService, String path) throws RemoteException {
@@ -290,7 +455,14 @@ public class HFXServer extends HFXService {
         }
         ArrayList<RemoteFile> remoteFiles = new ArrayList<>();
         for (int chunkId : chunkIds) {
-            remoteFiles.addAll(ioService.getAndRemoveFileListSlice(chunkId));
+            List<ParcelableRemoteFile> slice = ioService.getAndRemoveFileListSlice(chunkId);
+            if (slice == null) {
+                // 两次调用之间服务进程被回收/重启：分块数据已丢失。
+                // 这里不能当作空目录放过去（会显示不完整、甚至清空界面），
+                // 直接抛异常让上层重绑后整段重查
+                throw new RemoteException("文件列表读取中断（存储服务已重启）");
+            }
+            remoteFiles.addAll(slice);
         }
         return remoteFiles;
     }
@@ -351,11 +523,12 @@ public class HFXServer extends HFXService {
 
     @Override
     protected WriteFileCall createWriteFileCall(LinkedBlockingDeque<ByteBuffer> buffers, int dequeCount) {
-        return new DroidWriteFileCall(buffers,dequeCount,ioService);
+        // 传 provider 而不是 binder：传输途中 :IOService 被回收也能换上新 binder 继续
+        return new DroidWriteFileCall(buffers, dequeCount, this);
     }
 
     @Override
     protected ReadFileCall createReadFileCall(LinkedBlockingDeque<ByteBuffer> buffers, List<RemoteFile> files, Directory localDir, Directory remoteDir, int operateThreadCount) {
-        return new DroidReadFileCall(ioService,buffers,files,localDir,remoteDir,operateThreadCount);
+        return new DroidReadFileCall(this, buffers, files, localDir, remoteDir, operateThreadCount);
     }
 }

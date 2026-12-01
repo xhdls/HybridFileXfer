@@ -170,6 +170,16 @@ public class ClipSyncClient {
         String text = ClipboardReader.readText();
         if (text != null && !text.isEmpty()) {
             if (!text.equals(lastSentText) && !text.equals(lastIncomingText)) {
+                int bytes = text.getBytes(StandardCharsets.UTF_8).length;
+                if (bytes > DataByteChannel.MAX_UTF_BYTES) {
+                    // 超长文本 writeUTF 会抛异常导致轮询线程静默退出；先拦截并清晰提示，连接保持
+                    lastSentText = text; // 记住本次内容，避免每 500ms 重复刷屏提示
+                    lastSentImageHash = 0;
+                    System.out.println("[剪贴板同步] 电脑剪贴板文本过长（" + text.length() + " 字符 / " + (bytes / 1024)
+                            + " KB），超过单条上限 " + DataByteChannel.MAX_UTF_BYTES
+                            + " 字节（约 2 万汉字），本次未同步。请精简或分段后重新复制。");
+                    return;
+                }
                 lastSentText = text;
                 lastSentImageHash = 0;
                 synchronized (sendLock) {

@@ -1,0 +1,20 @@
+# OS & Editor temporary files
+.DS_Store
+Thumbs.db
+*~
+*.bak
+*.tmp
+*.swp
+
+# Signing keys & local environment configs
+*.jks
+*.keystore
+*.p12
+*.env
+local.properties
+
+# Python & test runtime artifacts
+__pycache__/
+*.py[cod]
+HybridFileXfer-CS/testrun/
+HybridFileXfer-CS/testrun_clip/

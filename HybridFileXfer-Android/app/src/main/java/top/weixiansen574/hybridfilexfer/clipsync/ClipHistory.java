@@ -24,13 +24,15 @@ public class ClipHistory {
     public static class Entry {
         public final int type;
         public final String text;   // TYPE_TEXT 时有效
-        public final byte[] image;  // TYPE_IMAGE 时有效（PNG 字节）
+        public final byte[] image;  // TYPE_IMAGE 时有效（PNG/JPEG 字节）
+        public final String mime;   // TYPE_IMAGE 时有效（如 image/png、image/jpeg）
         public final long time;
 
-        Entry(int type, String text, byte[] image, long time) {
+        Entry(int type, String text, byte[] image, String mime, long time) {
             this.type = type;
             this.text = text;
             this.image = image;
+            this.mime = mime;
             this.time = time;
         }
 
@@ -57,14 +59,19 @@ public class ClipHistory {
         if (text == null || text.isEmpty()) {
             return;
         }
-        add(new Entry(TYPE_TEXT, text, null, System.currentTimeMillis()));
+        add(new Entry(TYPE_TEXT, text, null, null, System.currentTimeMillis()));
     }
 
     public static void addImage(byte[] png) {
-        if (png == null || png.length == 0 || png.length > MAX_IMAGE_BYTES) {
+        addImage(png, "image/png");
+    }
+
+    public static void addImage(byte[] data, String mime) {
+        if (data == null || data.length == 0 || data.length > MAX_IMAGE_BYTES) {
             return;
         }
-        add(new Entry(TYPE_IMAGE, null, png, System.currentTimeMillis()));
+        String safeMime = (mime != null && !mime.isEmpty()) ? mime : "image/png";
+        add(new Entry(TYPE_IMAGE, null, data, safeMime, System.currentTimeMillis()));
     }
 
     private static void add(Entry e) {

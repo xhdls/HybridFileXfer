@@ -50,7 +50,7 @@ public abstract class FileSelectAdapter extends RecyclerView.Adapter<FileSelectA
     private int lastSelectedCount = 0;
     private OnConfirmFileSelectionListener onConfirmFileSelectionListener;
     private LinkedList<DirPosition> positions = new LinkedList<>();
-    private final int fileSystem;
+    protected final int fileSystem;
 
     public FileSelectAdapter(Activity context, View loadingView, RecyclerView recyclerView, LinearLayoutManager
             linearLayoutManager, Toolbar fileSelectToolbar, View.OnTouchListener onTouchListener, HFXServer server) {
@@ -65,7 +65,7 @@ public abstract class FileSelectAdapter extends RecyclerView.Adapter<FileSelectA
         this.fileSystem = getFileSystem(server);
 
         layoutInflater = LayoutInflater.from(context);
-        jump(getDefaultDir(server));
+        loadInitialDir();
         fileSelectToolbar.getMenu()
                 .findItem(R.id.select_all)
                 .setOnMenuItemClickListener(item -> {
@@ -278,22 +278,36 @@ public abstract class FileSelectAdapter extends RecyclerView.Adapter<FileSelectA
         recyclerView.scheduleLayoutAnimation();
     }
 
+    /** 首次进入列表时优先恢复上次记忆的目录；若目录已失效则静默清除记忆并回退默认目录 */
+    private void loadInitialDir() {
+        String savedDir = getSavedDir();
+        String defaultDir = getDefaultDir(server);
+        if (savedDir != null && !savedDir.isEmpty() && !savedDir.equals(defaultDir)) {
+            jumpInternal(savedDir, false, defaultDir);
+        } else {
+            jumpInternal(defaultDir, false, null);
+        }
+    }
+
     public void cd(String dir) {
         loading();
-        DirPosition currentPosition = positions.get(positions.size() - 1);
-        //String dir = currentPosition.dir + name + "/";
-        //获取当前可见的第一个元素的位置
-        currentPosition.position = linearLayoutManager.findFirstVisibleItemPosition();
+        if (!positions.isEmpty()) {
+            DirPosition currentPosition = positions.get(positions.size() - 1);
+            // 获取当前可见的第一个元素的位置
+            currentPosition.position = linearLayoutManager.findFirstVisibleItemPosition();
+        }
 
         System.out.println("cd " + dir);
         listFilesASync(dir, new ListFilesTask.CallBack() {
             @Override
             public void onResult(List<RemoteFile> files) {
                 if (files != null) {
-                    DirPosition dirPosition = new DirPosition(new Directory(dir, fileSystem), 0);
+                    Directory targetDir = new Directory(dir, fileSystem);
+                    DirPosition dirPosition = new DirPosition(targetDir, 0);
                     positions.add(dirPosition);
                     recyclerView.scrollToPosition(0);
                     changeFiles(files);
+                    saveCurrentDir(targetDir.path);
                 } else {
                     cancelLoading();
                     Toast.makeText(context, R.string.jin_ru_mu_lu_shi_bai, Toast.LENGTH_SHORT).show();
@@ -308,14 +322,26 @@ public abstract class FileSelectAdapter extends RecyclerView.Adapter<FileSelectA
     }
 
     public void jump(String dir) {
+        jumpInternal(dir, true, null);
+    }
+
+    private void jumpInternal(String dir, boolean saveOnSuccess, String fallbackDir) {
         loading();
         listFilesASync(dir, new ListFilesTask.CallBack() {
             @Override
             public void onResult(List<RemoteFile> files) {
                 if (files != null) {
-                    positions = createNewDirPositions(new Directory(dir, fileSystem));
+                    Directory targetDir = new Directory(dir, fileSystem);
+                    positions = createNewDirPositions(targetDir);
                     recyclerView.scrollToPosition(0);
                     changeFiles(files);
+                    if (saveOnSuccess) {
+                        saveCurrentDir(targetDir.path);
+                    }
+                } else if (fallbackDir != null && !fallbackDir.equals(dir)) {
+                    // 记忆的上次目录已不存在或无权访问，清理失效记忆后回退默认目录
+                    clearSavedDir();
+                    jumpInternal(fallbackDir, false, null);
                 } else {
                     cancelLoading();
                     Toast.makeText(context, R.string.tiao_zhuan_shi_bai, Toast.LENGTH_SHORT).show();
@@ -331,12 +357,22 @@ public abstract class FileSelectAdapter extends RecyclerView.Adapter<FileSelectA
 
     public void refresh() {
         loading();
-        listFilesASync(getCurrentDir(), files -> {
-            if (files != null) {
-                changeFiles(files);
-            } else {
-                cancelLoading();
-                Toast.makeText(context, R.string.shua_xin_shi_bai, Toast.LENGTH_SHORT).show();
+        // 不能用只实现 onResult 的 lambda：默认 onError 在主线程抛异常会崩溃。
+        // 刷新时列表 IO 失败（控制通道断开/IOService 进程死亡）走统一的 handleListException
+        listFilesASync(getCurrentDir(), new ListFilesTask.CallBack() {
+            @Override
+            public void onResult(List<RemoteFile> files) {
+                if (files != null) {
+                    changeFiles(files);
+                } else {
+                    cancelLoading();
+                    Toast.makeText(context, R.string.shua_xin_shi_bai, Toast.LENGTH_SHORT).show();
+                }
+            }
+
+            @Override
+            public void onError(Throwable th) {
+                handleListException(th);
             }
         });
     }
@@ -362,6 +398,7 @@ public abstract class FileSelectAdapter extends RecyclerView.Adapter<FileSelectA
                         System.out.println(positions);
                         changeFiles(files);
                         linearLayoutManager.scrollToPositionWithOffset(dirPosition.position, 0);
+                        saveCurrentDir(dirPosition.dir.path);
                     }
                 } else {
                     cancelLoading();
@@ -383,6 +420,16 @@ public abstract class FileSelectAdapter extends RecyclerView.Adapter<FileSelectA
     protected abstract String getDefaultDir(HFXServer server);
 
     protected abstract int getFileSystem(HFXServer server);
+
+    protected String getSavedDir() {
+        return null;
+    }
+
+    public void saveCurrentDir(String path) {
+    }
+
+    protected void clearSavedDir() {
+    }
 
     //protected abstract void onDeleteFiles(List<String> files);
     public abstract boolean deleteFile(String file) throws RemoteException, IOException;

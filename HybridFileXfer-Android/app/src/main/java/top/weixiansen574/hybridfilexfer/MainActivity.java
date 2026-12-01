@@ -3,19 +3,15 @@ package top.weixiansen574.hybridfilexfer;
 import android.Manifest;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
-import android.app.Service;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
-import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
-import android.os.IBinder;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.TextUtils;
@@ -54,13 +50,15 @@ import top.weixiansen574.hybridfilexfer.aidl.IIOService;
 import top.weixiansen574.hybridfilexfer.clipsync.ClipHistory;
 import top.weixiansen574.hybridfilexfer.clipsync.ClipSyncService;
 import top.weixiansen574.hybridfilexfer.clipsync.HistoryActivity;
+import top.weixiansen574.hybridfilexfer.clipsync.SendTextActivity;
 import top.weixiansen574.hybridfilexfer.core.bean.ServerNetInterface;
 import top.weixiansen574.hybridfilexfer.droidcore.HFXServer;
+import top.weixiansen574.hybridfilexfer.droidcore.IoServiceManager;
 import top.weixiansen574.hybridfilexfer.droidcore.StartServerTask;
 import top.weixiansen574.hybridfilexfer.droidcore.callback.StartServerCallback;
 import top.weixiansen574.hybridfilexfer.listadapter.NetCardsAdapter;
 
-public class MainActivity extends AppCompatActivity implements View.OnClickListener, ServiceConnection {
+public class MainActivity extends AppCompatActivity implements View.OnClickListener, IoServiceManager.ConnectionListener {
     public static final int REQUEST_CODE_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION = 1;
     public static final int REQUEST_CODE_TRANSFER = 2;
     public static final int RESULT_CODE_SERVER_DISCONNECT = 1;
@@ -79,13 +77,59 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
     private EditText etClipPeerIp;
     private Button btnClipAddPeer;
     private TextView tvClipPeers;
+    private Button btnOpenSend;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+
+    // ==================== IOService（:IOService 存储进程）绑定与自动恢复 ====================
+    // 该进程没有前台组件，长时间挂后台会被系统（尤其 MIUI/HyperOS）回收，留下死 binder。
+    // 绑定现在由 IoServiceManager 单例持有（ApplicationContext，与 Activity 生命周期解耦）：
+    // 回收后由管理器强制重绑拿到全新的进程与 binder，本地文件 IO 会自动重试，
+    // 不再出现"剪贴板还正常、传输却用不了、只能重启服务器"的情况。
+    // 策略：启动服务器/进入传输界面时绑定；无传输进行时闲置 5 分钟解绑，避免留一个死 binder。
+
+    /** IOService 闲置多少毫秒后自动解绑 */
+    private static final long IO_SERVICE_IDLE_UNBIND_MS = 5L * 60 * 1000;
+
+    /** 当前 IOService binder 是否可用 */
+    static boolean isIoServiceAlive() {
+        IoServiceManager mgr = IoServiceManager.peekInstance();
+        return mgr != null && mgr.isAlive();
+    }
+
+    /**
+     * 确保 IOService 已绑定后回调 onReady（主线程执行）。
+     * binder 存活时立即回调；否则发起绑定，连接成功（或超时）后回调。
+     */
+    static void ensureIoServiceForTransfer(Runnable onReady) {
+        IoServiceManager mgr = IoServiceManager.peekInstance();
+        if (mgr == null) {
+            // 管理器尚未初始化（正常路径不会发生），直接放行让具体 IO 去报错
+            onReady.run();
+            return;
+        }
+        mgr.requestBindThen(onReady);
+    }
+
+    /** 离开传输界面后调度闲置解绑计时器 */
+    static void scheduleIoServiceIdleUnbind() {
+        IoServiceManager mgr = IoServiceManager.peekInstance();
+        if (mgr != null) {
+            mgr.scheduleIdleUnbind(IO_SERVICE_IDLE_UNBIND_MS);
+        }
+    }
+
+    private IoServiceManager ioServiceManager() {
+        return IoServiceManager.get(context);
+    }
+
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
         context = this;
+        // 存储服务绑定由单例统一管理（不随本 Activity 销毁而丢失）
+        IoServiceManager.get(context).setListener(this);
         config = Config.getInstance(context);
         startServerBtn = findViewById(R.id.start_server);
         startServerBtn.setOnClickListener(this);
@@ -146,6 +190,11 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
         tvClipPeers = findViewById(R.id.tv_clip_peers);
         btnClipAddPeer.setOnClickListener(v -> addPeer());
         tvClipPeers.setOnClickListener(v -> showPeerManager());
+
+        // 手机打字 → 发送到电脑（独立页面输入，避免键盘把输入框压没）
+        btnOpenSend = findViewById(R.id.btn_open_send);
+        btnOpenSend.setOnClickListener(v ->
+                startActivity(new Intent(context, SendTextActivity.class)));
     }
 
     @Override
@@ -161,6 +210,14 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
     protected void onResume() {
         super.onResume();
         uiHandler.post(clipStatusUpdater);
+        // 回到前台：快传服务器还在跑但存储服务已被系统回收时，提前自动恢复，
+        // 免得用户进了传输页才发现列不出文件
+        if (HFXServer.instance != null && !isIoServiceAlive()) {
+            IoServiceManager mgr = IoServiceManager.peekInstance();
+            if (mgr != null) {
+                mgr.requestBind();
+            }
+        }
     }
 
     @Override
@@ -220,6 +277,8 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
             }
             isShizuku = true;
         }
+        // 存储服务的启动身份（普通 App / Shizuku）交给管理器，后续自动重绑时保持一致
+        ioServiceManager().setShizukuMode(isShizuku);
         bindAndStartService();
     }
 
@@ -227,25 +286,49 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
         netCardsAdapter.setEnableModify(false);
         startServerBtn.setEnabled(false);
         startServerBtn.setText(R.string.ting_zhi_fu_wu);
-        if (isShizuku) {
-            Shizuku.bindUserService(IOService.getUserServiceArgs(context), this);
-        } else {
-            Intent intent = new Intent(context, IOService.class);
-            bindService(intent, this, Service.BIND_AUTO_CREATE);
+        // 存储服务由管理器负责绑定/恢复，连接成功后回调 onIoServiceConnected，
+        // 那里完成完整初始化（创建 HFXServer 并启动）
+        IoServiceManager mgr = ioServiceManager();
+        IIOService binder = mgr.peek();
+        if (mgr.isAlive() && binder != null) {
+            onIoServiceConnected(binder);
+            return;
         }
-    }
-
-    private void unbindService() {
-        if (isShizuku) {
-            Shizuku.unbindUserService(IOService.getUserServiceArgs(context), this, true);
-        } else {
-            unbindService(this);
-        }
+        mgr.requestBindThen(() -> {
+            IoServiceManager m = IoServiceManager.peekInstance();
+            IIOService b = m != null ? m.peek() : null;
+            if (b != null && m.isAlive()) {
+                onIoServiceConnected(b);
+            } else {
+                // 绑定失败（Shizuku 掉线 / 系统拒绝后台绑定）：恢复按钮状态并说明原因
+                Toast.makeText(context, R.string.cun_chu_fu_wu_bu_ke_yong, Toast.LENGTH_LONG).show();
+                netCardsAdapter.setEnableModify(true);
+                startServerBtn.setEnabled(true);
+                startServerBtn.setText(R.string.qi_dong_fu_wu_qi_bing_deng_dai_lian_jie);
+            }
+        });
     }
 
     @Override
-    public void onServiceConnected(ComponentName name, IBinder service) {
-        IIOService iioService = IIOService.Stub.asInterface(service);
+    public void onIoServiceConnected(IIOService iioService) {
+        if (server != null) {
+            // 两种场景走到这里：:IOService 进程被系统回收后自动重绑成功，
+            // 或闲置 5 分钟解绑后按需重新绑定。此时快传连接仍在，
+            // 只需把新 binder 换进现有 server（旧的已死），不要重复初始化
+            server.setIoService(iioService);
+            return;
+        }
+        if (HFXServer.instance != null) {
+            // 本 Activity 被系统重建过（字段丢失），但服务器还在跑：
+            // 复用旧实例即可，重复创建会因为端口被占用导致启动失败
+            server = HFXServer.instance;
+            server.setIoService(iioService);
+            startServerBtn.setText(R.string.duan_kai_lian_jie);
+            startServerBtn.setEnabled(true);
+            toTransfer.setEnabled(true);
+            netCardsAdapter.setEnableModify(false);
+            return;
+        }
         server = new HFXServer(iioService);
         discoveryServer = new DiscoveryServer(Build.MODEL, "android", config.getServerPort());
         try {
@@ -324,7 +407,7 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
     }
 
     @Override
-    public void onServiceDisconnected(ComponentName name) {
+    public void onIoServiceDisconnected() {
         if (discoveryServer != null) { discoveryServer.stop(); discoveryServer = null; }
         System.out.println("onServiceDisconnected");
     }
@@ -603,7 +686,7 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
         startServerBtn.setEnabled(true);
         startServerBtn.setText(R.string.qi_dong_fu_wu_qi_bing_deng_dai_lian_jie);
         server = null;
-        unbindService();
+        ioServiceManager().unbind();
     }
 
     /** 剪贴板同步开关是否打开（默认开启；关闭后复制内容不会同步到电脑） */
@@ -612,24 +695,9 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
                 .getBoolean(ClipSyncService.PREF_ENABLED, true);
     }
 
-    /** 启动剪贴板同步前台服务（已在运行则跳过） */
+    /** 启动剪贴板同步前台服务（已在运行则跳过；与独立输入页共用同一套启动逻辑） */
     private void startClipSyncService() {
-        if (ClipSyncService.isRunningInstance) {
-            return;
-        }
-        if (Build.VERSION.SDK_INT >= 33 &&
-                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                        != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(this,
-                    new String[]{Manifest.permission.POST_NOTIFICATIONS}, 3);
-        }
-        Intent intent = new Intent(context, ClipSyncService.class);
-        intent.setAction(ClipSyncService.ACTION_START);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ContextCompat.startForegroundService(context, intent);
-        } else {
-            context.startService(intent);
-        }
+        ClipSyncService.ensureStarted(context, this);
     }
 
     /** 每秒刷新剪贴板同步状态与历史条数 */
@@ -686,7 +754,7 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
     private void showPeerManager() {
         java.util.List<String> saved = ClipSyncService.getSavedPeers();
         if (saved.isEmpty()) {
-            Toast.makeText(context, R.string.clip_peer_none, Toast.LENGTH_SHORT).show();
+            Toast.makeText(context, R.string.clip_peer_empty, Toast.LENGTH_SHORT).show();
             return;
         }
         java.util.List<String> connected = ClipSyncService.getConnectedPeers();
@@ -696,7 +764,8 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
             String ip = saved.get(i);
             boolean on = false;
             for (String c : connected) {
-                if (c.endsWith("(" + ip + ")")) {
+                // 出站连接显示为 "设备名(IP)"，入站连接只有对方 IP
+                if (c.equals(ip) || c.endsWith("(" + ip + ")")) {
                     on = true;
                     break;
                 }
@@ -720,25 +789,32 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
     private void disconnect(boolean toast) {
         startServerBtn.setEnabled(false);
         if (discoveryServer != null) { discoveryServer.stop(); discoveryServer = null; }
-        if (HFXServer.instance == null) {
-            server.closeServerSocket();
-        } else {
-            server.disconnect(new BackstageTask.BaseEventHandler() {
-                @Override
-                public void onComplete() {
-                    if (toast) {
-                        Toast.makeText(context, R.string.fu_wu_yi_guan_bi, Toast.LENGTH_SHORT).show();
-                    }
-                    unbindService();
-                    netCardsAdapter.setEnableModify(true);
-                    toTransfer.setEnabled(false);
-                    startServerBtn.setText(R.string.qi_dong_fu_wu_qi_bing_deng_dai_lian_jie);
-                    startServerBtn.setEnabled(true);
-                    HFXServer.instance = null;
-                    server = null;
-                }
-            });
+        // server 字段可能为 null：MainActivity 被系统销毁重建后（进程被 ClipSyncService
+        // 前台服务保活）字段丢失，而 HFXServer.instance 仍指向旧实例。此时若直接
+        // server.disconnect() 会 NPE 崩溃，必须兜底清理静态实例
+        HFXServer currentServer = server != null ? server : HFXServer.instance;
+        server = null;
+        HFXServer.instance = null;
+        if (currentServer == null) {
+            netCardsAdapter.setEnableModify(true);
+            toTransfer.setEnabled(false);
+            startServerBtn.setText(R.string.qi_dong_fu_wu_qi_bing_deng_dai_lian_jie);
+            startServerBtn.setEnabled(true);
+            return;
         }
+        currentServer.disconnect(new BackstageTask.BaseEventHandler() {
+            @Override
+            public void onComplete() {
+                if (toast) {
+                    Toast.makeText(context, R.string.fu_wu_yi_guan_bi, Toast.LENGTH_SHORT).show();
+                }
+                ioServiceManager().unbind();
+                netCardsAdapter.setEnableModify(true);
+                toTransfer.setEnabled(false);
+                startServerBtn.setText(R.string.qi_dong_fu_wu_qi_bing_deng_dai_lian_jie);
+                startServerBtn.setEnabled(true);
+            }
+        });
     }
 
     private long getAvailableMemoryMB() {
@@ -761,6 +837,22 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
         if (HFXServer.instance != null) {
             HFXServer.instance.disconnect(new BackstageTask.BaseEventHandler() {
             });
+            // 清掉静态引用：Activity 重建后残留的旧实例（缓冲区已释放、通道已关闭）
+            // 若被 TransferActivity 拿去用会导致传输挂死或后续 NPE
+            HFXServer.instance = null;
+        }
+        // 快传连接已随本 Activity 销毁而断开。存储服务的绑定由 IoServiceManager 持有：
+        // 这里不立即解绑（TransferActivity 可能还活着、还在用），改为调度闲置解绑，
+        // 5 分钟内没有传输就自动断开，既不影响使用也不留一个后台进程被系统回收成死 binder。
+        // 剪贴板同步是独立的前台服务，不受影响
+        scheduleIoServiceIdleUnbind();
+        // 注销回调：本 Activity 销毁后（进程可能被剪贴板前台服务保活）不应再回调过来
+        // 更新已销毁界面/重建 server；重新打开主界面时 onCreate 会再次注册。
+        // 用 clearListener 而不是直接置空：重建场景下新实例 onCreate 先注册、
+        // 本（旧）实例 onDestroy 后执行，直接置空会把新注册的误清掉
+        IoServiceManager mgr = IoServiceManager.peekInstance();
+        if (mgr != null) {
+            mgr.clearListener(this);
         }
         super.onDestroy();
     }

@@ -1,5 +1,7 @@
 package top.weixiansen574.hybridfilexfer.clipsync;
 
+import android.Manifest;
+import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -8,11 +10,16 @@ import android.app.Service;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.text.TextUtils;
+import android.widget.Toast;
+
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 
 import top.weixiansen574.hybridfilexfer.droidcore.HFXServer;
 
@@ -227,6 +234,21 @@ public class ClipSyncService extends Service {
 
     private final Runnable pushClipRunnable = this::pushCurrentClip;
 
+    /** 文本超过单条上限时的用户提示（状态文字 + 通知 + Toast，均在主线程执行） */
+    private void promptTextTooLong(String text) {
+        int bytes = utf8Length(text);
+        String msg = "剪贴板文本过长（" + text.length() + " 字符 / " + (bytes / 1024)
+                + " KB），超过单条上限 " + MAX_TEXT_BYTES + " 字节（约 2 万汉字），未同步。请精简或分段后重新复制。";
+        statusText = msg;
+        mainHandler.post(() -> {
+            updateNotification(statusText);
+            try {
+                Toast.makeText(ClipSyncService.this, msg, Toast.LENGTH_LONG).show();
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
     /**
      * 本机剪贴板变化 → 广播给所有连接（v2）。
      * 若内容是自己刚从其它设备收到的（lastText/lastImageHash 已对齐），则跳过，
@@ -253,13 +275,19 @@ public class ClipSyncService extends Service {
             if (!text.equals(lastText)) {
                 lastText = text;
                 lastImageHash = 0;
-                ClipHistory.addText(text);
                 if (!autoSyncEnabled()) {
                     // 自动同步关闭时只记录历史，由用户在剪贴板页手动推送
+                    ClipHistory.addText(text);
                     statusText = "已记录到剪贴板历史（自动同步已关）";
                     updateNotification(statusText);
                     return;
                 }
+                if (utf8Length(text) > MAX_TEXT_BYTES) {
+                    // 超长文本广播会触发 writeUTF 异常导致连接断开，先拦截并明确提示用户
+                    promptTextTooLong(text);
+                    return;
+                }
+                ClipHistory.addText(text);
                 final String toSend = text;
                 sendHandler.post(() -> {
                     int sent = broadcastText(toSend);
@@ -319,8 +347,8 @@ public class ClipSyncService extends Service {
             } else if (type == Protocol.CLIP_IMAGE && image != null) {
                 lastImageHash = Arrays.hashCode(image);
                 lastText = null;
-                ClipHistory.addImage(image);
-                mainHandler.post(() -> ClipboardWriter.writeImage(this, image));
+                ClipHistory.addImage(image, mime);
+                mainHandler.post(() -> ClipboardWriter.writeImage(this, image, mime));
                 forwardToOthers(from, Protocol.CLIP_IMAGE, origin, null, image, mime);
             }
         } catch (Throwable t) {
@@ -425,16 +453,34 @@ public class ClipSyncService extends Service {
         return svc != null ? svc.readSavedPeers() : new ArrayList<>();
     }
 
-    /** 当前已连接（在线）的对端设备，元素形如 "设备名(IP)" 或 "IP" */
+    /**
+     * 当前已连接（在线）的对端设备（入站 + 出站），元素形如 "设备名(IP)" 或 "IP"。
+     * 电脑是主动连入本机 5940 的（入站），只统计出站 peerClients 会导致
+     * 界面在电脑已连接时仍显示"无"。
+     */
     public static List<String> getConnectedPeers() {
         ClipSyncService svc = instance;
         List<String> out = new ArrayList<>();
         if (svc == null) {
             return out;
         }
+        List<String> onlineIps = new ArrayList<>();
+        // 入站：电脑/另一台手机主动连入的连接。协议握手不含客户端名字，显示对方 IP。
+        if (svc.server != null) {
+            for (ClipSyncConnection c : svc.server.getConnections()) {
+                String ip = c.getRemoteHost();
+                if (ip != null && !ip.isEmpty()) {
+                    onlineIps.add(ip);
+                    out.add(ip);
+                } else {
+                    out.add(c.getPeerName());
+                }
+            }
+        }
+        // 出站：本机通过"输入 IP"主动连接的对端设备（手机 ↔ 手机），按 IP 去重
         for (Map.Entry<String, ClipSyncClient> e : svc.peerClients.entrySet()) {
             ClipSyncClient cl = e.getValue();
-            if (cl.isConnected()) {
+            if (cl.isConnected() && !onlineIps.contains(e.getKey())) {
                 ClipSyncConnection c = cl.getConnection();
                 String name = c != null ? c.getPeerName() : e.getKey();
                 out.add(name + "(" + e.getKey() + ")");
@@ -542,9 +588,26 @@ public class ClipSyncService extends Service {
         final android.os.Handler send = svc.sendHandler;
         final android.os.Handler main = svc.mainHandler;
         send.post(() -> {
+            if (e.type == ClipHistory.TYPE_TEXT && utf8Length(e.text) > MAX_TEXT_BYTES) {
+                // 手动推送的历史文本同样超长：拦截并给出清晰提示，不断开连接
+                String msg = "文本过长（" + e.text.length() + " 字符 / " + (utf8Length(e.text) / 1024)
+                        + " KB），超过单条上限 " + MAX_TEXT_BYTES + " 字节（约 2 万汉字），未推送。请精简或分段后重新复制。";
+                statusText = msg;
+                main.post(() -> {
+                    ClipSyncService cur = instance;
+                    if (cur != null) {
+                        cur.updateNotification(statusText);
+                        try {
+                            Toast.makeText(cur, msg, Toast.LENGTH_LONG).show();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+                return;
+            }
             int sent = e.type == ClipHistory.TYPE_TEXT
                     ? svc.broadcastText(e.text)
-                    : svc.broadcastImage(e.image, "image/png");
+                    : svc.broadcastImage(e.image, e.mime != null ? e.mime : "image/png");
             statusText = sent > 0
                     ? (e.type == ClipHistory.TYPE_TEXT
                             ? "手动推送文本 (" + e.text.length() + " 字符, " + sent + " 台设备)"
@@ -558,6 +621,168 @@ public class ClipSyncService extends Service {
             });
         });
         return true;
+    }
+
+    /**
+     * 确保剪贴板同步服务已启动（主界面开关、独立输入页共用）。
+     * Android 8+ 走 startForegroundService；Android 13+ 缺通知权限时顺带向调用方 Activity 申请。
+     *
+     * @return true 表示服务已在运行（可以立刻发送）；false 表示刚发起启动，需等实例就绪
+     */
+    public static boolean ensureStarted(Context context, Activity activity) {
+        if (isRunningInstance) {
+            return true;
+        }
+        if (Build.VERSION.SDK_INT >= 33 && activity != null
+                && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(activity,
+                    new String[]{Manifest.permission.POST_NOTIFICATIONS}, 3);
+        }
+        Intent intent = new Intent(context, ClipSyncService.class);
+        intent.setAction(ACTION_START);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ContextCompat.startForegroundService(context, intent);
+        } else {
+            context.startService(intent);
+        }
+        return false;
+    }
+
+    /**
+     * 单条文本能写入的字节上限：协议用 writeUTF 写文本（unsigned short 记长度），
+     * 超过 65535 字节会直接抛异常并断开连接，所以发送前必须拦住。
+     * 65535 字节 ≈ 2.1 万个汉字 / 6.5 万个英文字母。
+     */
+    public static final int MAX_TEXT_BYTES = 65535;
+
+    /** 单条图片能发送的字节上限，与对端 {@link ClipSyncConnection} 一致 */
+    public static final int MAX_IMAGE_BYTES = 64 * 1024 * 1024;
+
+    /** 发送结果：内容超出单条协议上限，本次未发送 */
+    public static final int RESULT_TOO_LONG = -1;
+
+    /** 文本的 UTF-8 字节数（发送前判断是否超出单条上限） */
+    public static int utf8Length(String s) {
+        if (s == null || s.isEmpty()) {
+            return 0;
+        }
+        return s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+    }
+
+    /**
+     * 用户在手机上手写输入的一段文字 → 直接推送到所有已连接设备（电脑/其它手机）。
+     *
+     * 用途：电脑打字不便（比如中文输入、站着操作）时，用手机打完字一键推到电脑剪贴板，
+     * 然后在电脑上 Ctrl+V 粘贴。与「自动同步」开关无关，显式发送永远立即投递。
+     *
+     * @param text                  要发送的文本（非空）
+     * @param writeToLocalClipboard 是否同时写进手机剪贴板（方便在手机上也能粘贴）
+     * @param callback              发送结果回调（主线程执行，参数为成功送达的设备数）
+     * @return false 表示同步服务尚未启动，本次未发送
+     */
+    public static boolean sendUserText(String text, boolean writeToLocalClipboard,
+                                       SendCallback callback) {
+        final ClipSyncService svc = instance;
+        if (svc == null || text == null || text.isEmpty()) {
+            return false;
+        }
+        if (utf8Length(text) > MAX_TEXT_BYTES) {
+            // 超长不投递：writeUTF 会抛异常并断开连接，宁可提前拦下提示用户分段
+            if (callback != null) {
+                callback.onResult(RESULT_TOO_LONG);
+            }
+            return true;
+        }
+        // 记入历史：发送失败（无设备在线）时也能在「历史」里手动补发
+        ClipHistory.addText(text);
+        // 先对齐 lastText：写入本机剪贴板后轮询/系统回调不会把它当成新内容再广播一次
+        svc.lastText = text;
+        svc.lastImageHash = 0;
+        if (writeToLocalClipboard) {
+            svc.mainHandler.post(() -> ClipboardWriter.writeText(svc, text));
+        }
+        final android.os.Handler send = svc.sendHandler;
+        final android.os.Handler main = svc.mainHandler;
+        send.post(() -> {
+            int sent = svc.broadcastText(text);
+            statusText = sent > 0
+                    ? "已发送输入文本 (" + text.length() + " 字符, " + sent + " 台设备)"
+                    : "输入文本发送失败：没有设备在线";
+            main.post(() -> {
+                ClipSyncService cur = instance;
+                if (cur != null) {
+                    cur.updateNotification(statusText);
+                }
+                if (callback != null) {
+                    callback.onResult(sent);
+                }
+            });
+        });
+        return true;
+    }
+
+    /**
+     * 用户在手机上手动选择的一张图片 → 直接推送到所有已连接设备（电脑/其它手机）。
+     *
+     * 用途：安卓输入法大多不提供截图/图片剪贴板，在发送页选完图片后一键推到电脑剪贴板，
+     * 然后在电脑上 Ctrl+V 粘贴。与「自动同步」开关无关，显式发送永远立即投递。
+     *
+     * @param imageBytes            已编码的图片字节（PNG/JPEG）
+     * @param mime                  图片 MIME 类型（如 image/png、image/jpeg）
+     * @param writeToLocalClipboard 是否同时写进手机剪贴板
+     * @param callback              发送结果回调（主线程执行，参数为成功送达的设备数）
+     * @return false 表示同步服务尚未启动，本次未发送
+     */
+    public static boolean sendUserImage(byte[] imageBytes, String mime,
+                                        boolean writeToLocalClipboard,
+                                        SendCallback callback) {
+        final ClipSyncService svc = instance;
+        if (svc == null || imageBytes == null || imageBytes.length == 0) {
+            return false;
+        }
+        if (imageBytes.length > MAX_IMAGE_BYTES) {
+            if (callback != null) {
+                callback.onResult(RESULT_TOO_LONG);
+            }
+            return true;
+        }
+        final String safeMime = (mime != null && !mime.isEmpty()) ? mime : "image/png";
+        // 记入历史：发送失败（无设备在线）时也能在「历史」里手动补发
+        ClipHistory.addImage(imageBytes, safeMime);
+        // 先对齐 lastImageHash：写入本机剪贴板后轮询/系统回调不会把它当成新内容再广播一次
+        svc.lastImageHash = Arrays.hashCode(imageBytes);
+        svc.lastText = null;
+        if (writeToLocalClipboard) {
+            svc.mainHandler.post(() -> ClipboardWriter.writeImage(svc, imageBytes, safeMime));
+        }
+        final android.os.Handler send = svc.sendHandler;
+        final android.os.Handler main = svc.mainHandler;
+        send.post(() -> {
+            int sent = svc.broadcastImage(imageBytes, safeMime);
+            statusText = sent > 0
+                    ? "已发送手选图片 (" + (imageBytes.length / 1024) + " KB, " + sent + " 台设备)"
+                    : "图片发送失败：没有设备在线";
+            main.post(() -> {
+                ClipSyncService cur = instance;
+                if (cur != null) {
+                    cur.updateNotification(statusText);
+                }
+                if (callback != null) {
+                    callback.onResult(sent);
+                }
+            });
+        });
+        return true;
+    }
+
+    /** 手动发送结果的回调（主线程执行） */
+    public interface SendCallback {
+        /**
+         * @param sentDeviceCount 成功送达的设备数；0 表示没有设备在线；
+         *                        {@link #RESULT_TOO_LONG} 表示文字超出单条上限
+         */
+        void onResult(int sentDeviceCount);
     }
 
     private void stopEverything() {

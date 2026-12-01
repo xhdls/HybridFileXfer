@@ -183,8 +183,15 @@ public class Main {
         }
 
         // 打印帮助
-        if (paramMap.containsKey("-h") || paramMap.isEmpty()) {
+        if (paramMap.containsKey("-h")) {
             Strings.printf("help_pages");
+            return;
+        }
+
+        // 无参数（直接双击 exe / 裸启动）：自动搜索并连接，与 start.exe 的
+        // "直接回车 = 自动搜索" 默认行为保持一致，保证免 Java 包双击即用
+        if (paramMap.isEmpty()) {
+            autoConnect();
             return;
         }
 

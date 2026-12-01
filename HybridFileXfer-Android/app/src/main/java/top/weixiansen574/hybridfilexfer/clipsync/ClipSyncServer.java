@@ -177,7 +177,9 @@ public class ClipSyncServer {
             });
             connections.add(conn);
             conn.startReadLoop();
-            notifyConnected(deviceName + (clientIp.isEmpty() ? "" : " (" + clientIp + ")"));
+            // 握手协议中客户端不上报自己的名字（deviceName 是本机名，不能当作客户端名显示），
+            // 对端身份以 IP 展示，与 onClientDisconnected(getPeerName()→IP) 保持一致
+            notifyConnected(clientIp.isEmpty() ? "未知设备" : clientIp);
         } catch (IOException e) {
             closeQuietly(socket);
         }

@@ -12,6 +12,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import java.io.IOException;
 import java.util.List;
 
+import top.weixiansen574.hybridfilexfer.Config;
 import top.weixiansen574.hybridfilexfer.MainActivity;
 import top.weixiansen574.hybridfilexfer.core.bean.RemoteFile;
 import top.weixiansen574.hybridfilexfer.R;
@@ -44,6 +45,21 @@ public class RemoteFileSelectAdapter extends FileSelectAdapter {
         return server.getRemoteFileSystem();
     }
 
+    @Override
+    protected String getSavedDir() {
+        return Config.getInstance(context).getLastRemoteDir(fileSystem);
+    }
+
+    @Override
+    public void saveCurrentDir(String path) {
+        Config.getInstance(context).setLastRemoteDir(fileSystem, path);
+    }
+
+    @Override
+    protected void clearSavedDir() {
+        Config.getInstance(context).clearLastRemoteDir(fileSystem);
+    }
+
 
     @Override
     public boolean deleteFile(String file) throws IOException {
@@ -71,6 +87,11 @@ public class RemoteFileSelectAdapter extends FileSelectAdapter {
 
     private void onConnectionLost() {
         context.setResult(MainActivity.RESULT_CODE_SERVER_DISCONNECT);
+        // Activity 已在退出中时不能再弹窗（窗口 token 已失效，会抛 BadTokenException 崩溃）
+        if (context.isFinishing() || context.isDestroyed()) {
+            context.finish();
+            return;
+        }
         new AlertDialog.Builder(context)
                 .setTitle(R.string.chuang_jian_shi_bai)
                 .setMessage(R.string.kong_tong_dao_de_lian_jie_yi_duan_kai__)

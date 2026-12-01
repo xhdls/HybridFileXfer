@@ -33,12 +33,17 @@ public class ClipboardWriter {
 
     /** 写入图片（png 字节） */
     public static void writeImage(Context ctx, byte[] png) {
+        writeImage(ctx, png, "image/png");
+    }
+
+    /** 写入图片（支持 PNG/JPEG 字节，按 mime 决定缓存文件扩展名） */
+    public static void writeImage(Context ctx, byte[] data, String mime) {
         try {
             ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm == null) {
                 return;
             }
-            Uri uri = saveImageToCache(ctx, png);
+            Uri uri = saveImageToCache(ctx, data, mime);
             if (uri == null) {
                 return;
             }
@@ -48,15 +53,16 @@ public class ClipboardWriter {
         }
     }
 
-    /** 把 PNG 字节保存到缓存目录并返回 FileProvider Uri */
-    private static Uri saveImageToCache(Context ctx, byte[] png) {
+    /** 把图片字节保存到缓存目录并返回 FileProvider Uri */
+    private static Uri saveImageToCache(Context ctx, byte[] data, String mime) {
         File dir = new File(ctx.getCacheDir(), "clipsync");
         if (!dir.exists() && !dir.mkdirs()) {
             return null;
         }
-        File file = new File(dir, "clip_" + System.currentTimeMillis() + ".png");
+        String ext = (mime != null && (mime.contains("jpeg") || mime.contains("jpg"))) ? "jpg" : "png";
+        File file = new File(dir, "clip_" + System.currentTimeMillis() + "." + ext);
         try (FileOutputStream fos = new FileOutputStream(file)) {
-            fos.write(png);
+            fos.write(data);
             fos.flush();
         } catch (Exception e) {
             return null;

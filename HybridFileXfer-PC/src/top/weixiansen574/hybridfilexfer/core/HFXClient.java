@@ -201,17 +201,13 @@ public abstract class HFXClient extends HFXService {
     }
 
     /**
-     * 手机端剪贴板同步开关状态通知（302 协议新增）：
-     * true = 手机已开启剪贴板同步，电脑才去连接 5940 端口（不再后台盲连重试）；
-     * false = 手机已关闭，电脑立即断开并停止。
+     * 手机端剪贴板同步开关状态通知（302 协议新增）。
+     * 仅消费通知保持控制通道流同步，不再触发本程序的剪贴板同步：
+     * 该职责已移交独立的 C# 托盘程序（ClipSyncTray，自行发现手机并连接 5940），
+     * 避免两个客户端同时同步造成回声循环。
      */
     private void handleClipSyncNotify() throws IOException {
-        boolean on = ctChannel.readBoolean();
-        if (on) {
-            ClipSyncClient.startBackground(serverControllerAddress);
-        } else {
-            ClipSyncClient.stopBackground();
-        }
+        ctChannel.readBoolean();
     }
 
 
